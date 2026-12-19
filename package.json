@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "assemble": "node scripts/assemble.mjs",
-    "test": "node --test test/",
+    "test": "node --test test/*.test.mjs",
     "update": "node scripts/update.mjs"
   },
   "engines": {

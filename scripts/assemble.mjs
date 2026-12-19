@@ -48,8 +48,16 @@ try {
 if (commit !== upstream.commit) die(`the checkout is at ${commit}, but upstream.json pins ${upstream.commit}`);
 
 // Upstream keeps ported files under third_party/ and links them into place, so follow links.
+// fs.cpSync's `dereference` keeps the links below the top folder on Node 22, hence this walk.
 function copyTree(from, to) {
-  fs.cpSync(from, to, { recursive: true, dereference: true });
+  const stat = fs.statSync(from); // follows a link
+  if (!stat.isDirectory()) {
+    fs.copyFileSync(from, to);
+    fs.chmodSync(to, stat.mode);
+    return;
+  }
+  fs.mkdirSync(to, { recursive: true });
+  for (const name of fs.readdirSync(from)) copyTree(path.join(from, name), path.join(to, name));
 }
 
 function symlinks(dir) {
