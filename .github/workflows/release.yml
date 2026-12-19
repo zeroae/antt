@@ -1,0 +1,94 @@
+name: release
+
+# Builds antt for each platform from the commit that upstream.json pins, tests the packages,
+# and publishes them to npm when a tag v<version> is pushed.
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: ubuntu-22.04
+          - platform: linux-arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build antt
+        run: ./scripts/build.sh
+      - name: Assemble and test on this platform
+        run: |
+          node scripts/assemble.mjs --checkout work/rattle \
+            --binary ${{ matrix.platform }}=work/rattle/antt/target/release/antt
+          npm test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: antt-${{ matrix.platform }}
+          path: work/rattle/antt/target/release/antt
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: binaries
+      - name: Assemble every package
+        run: |
+          ./scripts/build.sh --fetch-only
+          node scripts/assemble.mjs --checkout work/rattle \
+            --binary linux-x64=binaries/antt-linux-x64/antt \
+            --binary linux-arm64=binaries/antt-linux-arm64/antt
+          npm test
+          mkdir tarballs
+          for package in dist/*/; do npm pack --pack-destination tarballs "$package"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tarballs
+          path: tarballs/*.tgz
+          if-no-files-found: error
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-22.04
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing, with provenance
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: tarballs
+          path: tarballs
+      - name: The tag has to be the version
+        run: test "${GITHUB_REF_NAME#v}" = "$(node -p 'require("./package.json").version')"
+      - name: Publish the platforms' packages, then the one that depends on them
+        run: |
+          for tarball in tarballs/zeroae-antt-*-*.tgz; do npm publish --access public "$tarball"; done
+          npm publish --access public tarballs/zeroae-antt-"${GITHUB_REF_NAME#v}".tgz

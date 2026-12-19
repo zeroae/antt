@@ -1,0 +1,13 @@
+{
+  "name": "@zeroae/antt",
+  "version": "0.0.0",
+  "description": "An unofficial build of AnTT, Anthropic's proof checker: the antt executable with its language server, standard library and docs",
+  "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/zeroae/antt.git" },
+  "homepage": "https://github.com/zeroae/antt#readme",
+  "keywords": ["antt", "proof-assistant", "type-theory", "cubical", "lsp"],
+  "bin": { "antt": "bin/antt.js" },
+  "files": ["bin", "lib", "docs", "third_party", "LICENSE", "NOTICE", "NOTICE.md", "UPSTREAM.json"],
+  "engines": { "node": ">=18" },
+  "optionalDependencies": {}
+}

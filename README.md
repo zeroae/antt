@@ -1,0 +1,61 @@
+# @zeroae/antt
+
+An unofficial build of [AnTT](https://github.com/anthropics/rattle/tree/main/antt), the proof checker that Anthropic released with Rattle, packaged for npm. It is not made, published or supported by Anthropic.
+
+One install gives you the `antt` executable (the checker, the formatter and the language server), its standard library and its docs. Nothing has to be cloned or compiled.
+
+> [!WARNING]
+> Upstream calls AnTT a research preview that is not maintained, and says it is not security audited. Do not use it to check text that you do not trust. This build changes nothing in it.
+
+## Use
+
+```sh
+npm install -g @zeroae/antt     # or: npx @zeroae/antt ...
+
+mkdir demo && cd demo
+antt init                       # antt-project.json and src/Lib.antt, on the bundled library
+antt check src                  # exit 0: no hole and no error
+```
+
+Every command of upstream's `antt` works as upstream documents it: `antt check`, `antt info`, `antt type`, `antt nf`, `antt fmt`, `antt lsp --stdio` and the rest. `antt help` lists them.
+
+The package adds two commands:
+
+| Command | What it does |
+|---|---|
+| `antt init [NAME]` | Starts a project in the current folder, with the bundled library mounted as `std` and `native`. In a folder that has a project file, it only sets those two mounts again, which mends them after the package has moved. |
+| `antt home [lib\|docs\|native]` | Prints where the package is, or one folder in it. Start reading at `$(antt home docs)/primer.md`. |
+
+A project names its libraries by path. Installed in the project (`npm install --save-dev @zeroae/antt`), `antt init` writes the path relative to the project, so the file is the same on every machine. Installed globally or run through `npx`, it writes an absolute path; run `antt init` again if that path stops existing.
+
+The bundled library also has `reals`, `reals-classical`, `solver` and `native-text`, each a folder of `$(antt home lib)` to mount by hand. Upstream's port of Mathlib (160 MB) is not included.
+
+## Editors
+
+`antt lsp --stdio` is a language server: diagnostics with each hole's goal, hover, go to definition, formatting and semantic tokens.
+
+## Platforms
+
+| Platform | Package |
+|---|---|
+| Linux x86-64 (glibc 2.35 or newer) | `@zeroae/antt-linux-x64` |
+| Linux arm64 (glibc 2.35 or newer) | `@zeroae/antt-linux-arm64` |
+
+Upstream tested AnTT on x86-64 Linux only. On another platform, build `antt` from upstream and set `ANTT_BINARY` to the executable: the launcher, the library and the docs work the same.
+
+## How it is built
+
+[`upstream.json`](upstream.json) pins one commit of `anthropics/rattle`. For each platform, CI fetches that commit, builds `antt` with the Rust toolchain that upstream pins, and runs the tests in [`test/`](test) against the packages as npm would install them. A tag `v<version>` publishes them with npm provenance, which ties each package to the workflow run that built it.
+
+```sh
+./scripts/build.sh                                   # fetch upstream and build: about 15 minutes, 9 GiB
+node scripts/assemble.mjs --checkout work/rattle \
+  --binary linux-arm64=work/rattle/antt/target/release/antt
+npm test
+```
+
+`@zeroae/antt` is laid out like upstream's `antt/` folder (`lib/`, `docs/`, `third_party/`), so the paths in upstream's docs hold inside it. Upstream links ported files into place from `third_party/`; the package holds copies, since npm drops links.
+
+## License
+
+AnTT is Copyright 2026 Anthropic PBC, under the Apache License 2.0. The package carries upstream's `LICENSE`, `NOTICE` and `NOTICE.md`, and under `third_party/` the license file of each project that `NOTICE.md` names. The launcher and the scripts of this repository are under the Apache License 2.0 as well.

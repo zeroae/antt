@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/anthropics/rattle",
+  "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+  "folder": "antt",
+  "platforms": {
+    "linux-x64": { "os": "linux", "cpu": "x64", "runner": "ubuntu-22.04" },
+    "linux-arm64": { "os": "linux", "cpu": "arm64", "runner": "ubuntu-22.04-arm" }
+  }
+}
