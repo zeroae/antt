@@ -90,5 +90,16 @@ jobs:
         run: test "${GITHUB_REF_NAME#v}" = "$(node -p 'require("./package.json").version')"
       - name: Publish the platforms' packages, then the one that depends on them
         run: |
-          for tarball in tarballs/zeroae-antt-*-*.tgz; do npm publish --access public "$tarball"; done
-          npm publish --access public tarballs/zeroae-antt-"${GITHUB_REF_NAME#v}".tgz
+          version=${GITHUB_REF_NAME#v}
+          # A run that failed part way is run again, so skip what the registry already has.
+          publish() {
+            name=$(tar -xzOf "$1" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')
+            if [ "$(npm view "$name@$version" version 2> /dev/null)" = "$version" ]; then
+              echo "$name@$version is published already"
+            else
+              npm publish --access public "$1"
+            fi
+          }
+          # Each path starts with ./ since npm reads tarballs/x.tgz as the GitHub repository tarballs/x.tgz.
+          for tarball in ./tarballs/zeroae-antt-*-*.tgz; do publish "$tarball"; done
+          publish "./tarballs/zeroae-antt-$version.tgz"
