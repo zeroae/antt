@@ -73,6 +73,10 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
       "docs/primer/src/Snippets.antt", "LICENSE", "NOTICE", "NOTICE.md", "third_party/lean4/LICENSE", "UPSTREAM.json"]) {
       assert.ok(fs.statSync(path.join(globalHome, file)).isFile(), file);
     }
+    const manifest = JSON.parse(fs.readFileSync(path.join(globalHome, "package.json"), "utf8"));
+    const pinned = JSON.parse(fs.readFileSync(path.join(ROOT, "upstream.json"), "utf8")).commit;
+    assert.equal(manifest.upstream.commit, pinned);
+    assert.ok(manifest.description.includes(`anthropics/rattle@${pinned.slice(0, 7)}`), manifest.description);
     const entries = fs.readdirSync(globalHome, { withFileTypes: true, recursive: true });
     assert.deepEqual(entries.filter((e) => e.isSymbolicLink()).map((e) => e.name), []);
   });

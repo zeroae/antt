@@ -47,6 +47,8 @@ Upstream tested AnTT on x86-64 Linux only. On another platform, build `antt` fro
 
 [`upstream.json`](upstream.json) pins one commit of `anthropics/rattle`. For each platform, CI fetches that commit, builds `antt` with the Rust toolchain that upstream pins, and runs the tests in [`test/`](test) against the packages as npm would install them. A tag `v<version>` publishes them with npm provenance, which ties each package to the workflow run that built it.
 
+Versions are `0.0.N`, where N counts this repository's releases: a new upstream commit and a fix to the packaging each take the next N. npm has no place for a commit in a version, so each package names its commit in its description, in the `upstream` field of its `package.json` and in `UPSTREAM.json`.
+
 ```sh
 ./scripts/build.sh                                   # fetch upstream and build: about 15 minutes, 9 GiB
 node scripts/assemble.mjs --checkout work/rattle \

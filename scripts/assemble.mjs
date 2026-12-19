@@ -90,6 +90,9 @@ fs.writeFileSync(
 
 const manifest = JSON.parse(fs.readFileSync(path.join(main, "package.json"), "utf8"));
 manifest.version = version;
+// A version can't carry the commit (npm drops "+hash", and "-hash" makes a prerelease), so the manifest does.
+manifest.description += ` (anthropics/rattle@${upstream.commit.slice(0, 7)})`;
+manifest.upstream = { repository: upstream.repository, commit: upstream.commit };
 manifest.optionalDependencies = Object.fromEntries(
   Object.keys(upstream.platforms).map((platform) => [`@zeroae/antt-${platform}`, version]),
 );
@@ -114,7 +117,8 @@ for (const [platform, file] of Object.entries(binaries)) {
       {
         name: `@zeroae/antt-${platform}`,
         version,
-        description: `The antt executable for ${platform}; install @zeroae/antt instead`,
+        description: `The antt executable for ${platform}, built from anthropics/rattle@${upstream.commit.slice(0, 7)}; install @zeroae/antt instead`,
+        upstream: manifest.upstream,
         license: "Apache-2.0",
         repository: manifest.repository,
         os: [os],
