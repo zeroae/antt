@@ -28,7 +28,7 @@ The package adds two commands:
 
 A project names its libraries by path. Installed in the project (`npm install --save-dev @zeroae/antt`), `antt init` writes the path relative to the project, so the file is the same on every machine. Installed globally or run through `npx`, it writes an absolute path; run `antt init` again if that path stops existing.
 
-The bundled library also has `reals`, `reals-classical`, `solver` and `native-text`, each a folder of `$(antt home lib)` to mount by hand. Upstream's port of Mathlib (160 MB) is not included.
+The bundled library also has `reals`, `reals-classical`, `solver` and `native-text`, each a folder of `$(antt home lib)` to mount by hand. Upstream's port of Mathlib (359 MB) is not included.
 
 ## Editors
 
@@ -47,7 +47,9 @@ Upstream tested AnTT on x86-64 Linux only. On another platform, build `antt` fro
 
 [`upstream.json`](upstream.json) pins one commit of `anthropics/rattle`. For each platform, CI fetches that commit, builds `antt` with the Rust toolchain that upstream pins, and runs the tests in [`test/`](test) against the packages as npm would install them. A tag `v<version>` publishes them with npm provenance, which ties each package to the workflow run that built it.
 
-Versions are `0.0.N`, where N counts this repository's releases: a new upstream commit and a fix to the packaging each take the next N. npm has no place for a commit in a version, so each package names its commit in its description, in the `upstream` field of its `package.json` and in `UPSTREAM.json`.
+Versions are `0.0.YYMMDD`: the UTC date of the release, so `0.0.261219` was cut on 19 December 2026. A new upstream commit and a fix to the packaging each take the date of their day, which allows one release a day. Set it with `npm version --no-git-tag-version 0.0.$(date -u +%y%m%d)`. npm has no place for a commit in a version, so each package names its commit in its description, in the `upstream` field of its `package.json` and in `UPSTREAM.json`.
+
+Each Monday the [`update`](.github/workflows/update.yml) workflow runs [`scripts/update.mjs`](scripts/update.mjs), which compares the pin with upstream's newest commit. When AnTT's folder changed, it opens a pull request that moves the pin and sets the version, and starts the release workflow on that branch. It needs the repository setting "Allow GitHub Actions to create and approve pull requests".
 
 ```sh
 ./scripts/build.sh                                   # fetch upstream and build: about 15 minutes, 9 GiB

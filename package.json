@@ -1,12 +1,15 @@
 {
   "name": "antt-packaging",
-  "version": "0.0.0",
+  "version": "0.0.261219",
   "private": true,
   "description": "Builds the npm packages @zeroae/antt and @zeroae/antt-<platform> from anthropics/rattle",
   "license": "Apache-2.0",
   "scripts": {
     "assemble": "node scripts/assemble.mjs",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "update": "node scripts/update.mjs"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

@@ -20,7 +20,7 @@ if [ ! -d "$checkout/.git" ]; then
   git -C "$checkout" init -q
   git -C "$checkout" remote add origin "$repository"
 fi
-# antt/mathlib is 160 MB that the build does not read.
+# antt/mathlib is 359 MB that the build does not read.
 git -C "$checkout" sparse-checkout set --no-cone '/LICENSE' '/NOTICE' "/$folder/" "!/$folder/mathlib/"
 git -C "$checkout" fetch -q --depth 1 --filter=blob:none origin "$commit"
 git -C "$checkout" checkout -q --detach FETCH_HEAD
