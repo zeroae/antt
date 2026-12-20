@@ -23,12 +23,16 @@ The package adds two commands:
 
 | Command | What it does |
 |---|---|
-| `antt init [NAME]` | Starts a project in the current folder, with the bundled library mounted as `std` and `native`. In a folder that has a project file, it only sets those two mounts again, which mends them after the package has moved. |
+| `antt init [NAME]` | Starts a project in the current folder, with the bundled library mounted as `std` and `native`. In a folder that has a project file, it only sets those two mounts again. |
 | `antt home [lib\|docs\|native]` | Prints where the package is, or one folder in it. Start reading at `$(antt home docs)/primer.md`. |
 
-A project names its libraries by path. Installed in the project (`npm install --save-dev @zeroae/antt`), `antt init` writes the path relative to the project, so the file is the same on every machine. Installed globally or run through `npx`, it writes an absolute path; run `antt init` again if that path stops existing.
+A project names its libraries by path. `antt init` writes the path `.antt/lib`, a link to the bundled library, so the project file is the same on every machine. Git ignores the link: each `antt` command, the language server included, makes it where it is missing and points it at the package that runs. Commit `antt-project.json`, and a fresh clone checks with no setup.
 
-The bundled library also has `reals`, `reals-classical`, `solver` and `native-text`, each a folder of `$(antt home lib)` to mount by hand. Upstream's port of Mathlib (359 MB) is not included.
+The link follows whichever version of the package runs. To hold a project to one version, install the package in it (`npm install --save-dev @zeroae/antt`) before `npx antt init`: the path is then `node_modules/@zeroae/antt/lib`, and there is no link.
+
+A project made by version 0.0.261219 or older has an absolute path; `antt init` in its folder replaces it.
+
+The bundled library also has `reals`, `reals-classical`, `solver` and `native-text`, each a folder to mount by hand, such as `"reals": ".antt/lib/reals"`. Upstream's port of Mathlib (359 MB) is not included.
 
 ## Editors
 

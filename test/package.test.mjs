@@ -43,6 +43,14 @@ function project(name = "work") {
   return dir;
 }
 
+const LINKED = { std: ".antt/lib", native: ".antt/lib/native" };
+const linkOf = (dir) => path.join(dir, ".antt", "lib");
+const write = (dir, name, mounts) => {
+  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "antt-project.json"), JSON.stringify({ name, mounts, "native-extensions": ["nat"] }));
+  fs.writeFileSync(path.join(dir, "src", "Lib.antt"), "from std.Path use refl, ◌≡◌\n\npub same : (A : Type 0) → A ≡ A\nsame A = refl\n");
+};
+
 const WORKED = `from Prim.Native.Nat use suc, zero, ℕ, ◌+◌
 from std.List use List, [], ◌++◌, ◌∷◌
 from std.Path use refl, ◌≡◌
@@ -96,16 +104,20 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
     assert.equal(antt(globalHome, ["home", "nowhere"]).status, 2);
   });
 
-  test("init starts a project that checks, with the library mounted by absolute path", () => {
+  test("init starts a project that checks, with the library mounted through a link that git ignores", () => {
     const dir = project("demo");
     const made = antt(globalHome, ["init", "demo"], { cwd: dir });
     assert.equal(made.status, 0, made.stderr);
     const file = JSON.parse(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"));
     assert.deepEqual(file, {
       name: "demo",
-      mounts: { std: path.join(globalHome, "lib"), native: path.join(globalHome, "lib", "native") },
+      mounts: LINKED,
       "native-extensions": ["nat"],
     });
+    assert.equal(fs.readlinkSync(linkOf(dir)), path.join(globalHome, "lib"));
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    const seen = execFileSync("git", ["status", "--porcelain", "-uall"], { cwd: dir, encoding: "utf8" });
+    assert.deepEqual(seen.trim().split("\n").sort(), ["?? antt-project.json", "?? src/Lib.antt"]);
     assert.equal(antt(globalHome, ["check", "src"], { cwd: dir }).status, 0);
 
     fs.writeFileSync(path.join(dir, "src", "Lib.antt"), "pub mod Foo\n");
@@ -132,6 +144,59 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
     const file = JSON.parse(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"));
     assert.deepEqual(file.mounts, { std: "node_modules/@zeroae/antt/lib", native: "node_modules/@zeroae/antt/lib/native" });
     assert.equal(antt(localHome, ["check", "src"], { cwd: dir }).status, 0);
+    assert.ok(!fs.existsSync(path.join(dir, ".antt")), "a local install needs no link");
+  });
+
+  test("a command makes the link of a fresh clone, from any folder", () => {
+    const dir = project("clone");
+    write(dir, "clone", LINKED);
+    const inside = antt(globalHome, ["check", "Lib.antt"], { cwd: path.join(dir, "src") });
+    assert.equal(inside.status, 0, inside.stdout + inside.stderr);
+    assert.equal(fs.readlinkSync(linkOf(dir)), path.join(globalHome, "lib"));
+    fs.rmSync(path.join(dir, ".antt"), { recursive: true });
+    const outside = antt(globalHome, ["check", path.join(dir, "src")], { cwd: tmp });
+    assert.equal(outside.status, 0, outside.stdout + outside.stderr);
+  });
+
+  test("a command points a link at the package that runs", () => {
+    const dir = project("moved");
+    write(dir, "moved", LINKED);
+    fs.mkdirSync(path.join(dir, ".antt"));
+    fs.symlinkSync("/gone/lib", linkOf(dir));
+    const run = antt(globalHome, ["check", "src"], { cwd: dir });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(fs.readlinkSync(linkOf(dir)), path.join(globalHome, "lib"));
+  });
+
+  test("a command makes the links of the projects that a project mounts", () => {
+    const dir = project("pair");
+    write(path.join(dir, "base"), "base", LINKED);
+    write(path.join(dir, "app"), "app", { ...LINKED, base: "../base" });
+    fs.writeFileSync(path.join(dir, "app", "src", "Lib.antt"), "from base use same\n");
+    const run = antt(globalHome, ["check", "src"], { cwd: path.join(dir, "app") });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.equal(fs.readlinkSync(linkOf(path.join(dir, "base"))), path.join(globalHome, "lib"));
+  });
+
+  test("a command adds no link to a project that does not mount one, and leaves what is not its own", () => {
+    const plain = project("plain");
+    write(plain, "plain", { std: path.join(globalHome, "lib") });
+    assert.equal(antt(globalHome, ["check", "src"], { cwd: plain }).status, 0);
+    assert.ok(!fs.existsSync(path.join(plain, ".antt")));
+
+    const copied = project("copied");
+    write(copied, "copied", LINKED);
+    fs.mkdirSync(linkOf(copied), { recursive: true });
+    fs.writeFileSync(path.join(linkOf(copied), "mine"), "");
+    antt(globalHome, ["check", "src"], { cwd: copied });
+    assert.ok(fs.existsSync(path.join(linkOf(copied), "mine")), "a real folder stays");
+
+    const led = project("led");
+    const elsewhere = project("elsewhere");
+    write(led, "led", LINKED);
+    fs.symlinkSync(elsewhere, path.join(led, ".antt"));
+    antt(globalHome, ["check", "src"], { cwd: led });
+    assert.deepEqual(fs.readdirSync(elsewhere), [], "nothing is written through a .antt that is a link");
   });
 
   test("init mends the mounts of a project file and keeps the rest", () => {
@@ -141,7 +206,7 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
     const mended = antt(globalHome, ["init"], { cwd: dir });
     assert.equal(mended.status, 0, mended.stderr);
     const file = JSON.parse(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"));
-    assert.deepEqual(file, { ...stale, mounts: { std: path.join(globalHome, "lib"), native: path.join(globalHome, "lib", "native"), other: "../other" } });
+    assert.deepEqual(file, { ...stale, mounts: { ...LINKED, other: "../other" } });
     assert.ok(!fs.existsSync(path.join(dir, "src")), "an existing project gets no src/Lib.antt");
     assert.match(antt(globalHome, ["init"], { cwd: dir }).stdout, /right already/);
     assert.equal(antt(globalHome, ["init", "another"], { cwd: dir }).status, 2);
@@ -166,15 +231,17 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
     assert.equal(pointed.status, 0);
   });
 
-  test("the language server answers through the launcher and reports an open goal", async () => {
-    const dir = project("lsp");
-    antt(globalHome, ["init", "lsp"], { cwd: dir });
+  test("the language server answers through the launcher and reports an open goal", { timeout: 60_000 }, async (t) => {
+    const workspace = project("workspace");
+    const dir = path.join(workspace, "proofs", "lsp"); // a fresh clone: a project below the workspace, with no link yet
+    write(dir, "lsp", LINKED);
     fs.writeFileSync(path.join(dir, "src", "Lib.antt"), "pub mod Foo\n");
     fs.writeFileSync(path.join(dir, "src", "Foo.antt"), WORKED);
     const server = spawn(process.execPath, [path.join(globalHome, "bin", "antt.js"), "lsp", "--stdio"], {
-      cwd: dir,
+      cwd: workspace,
       env: { ...process.env, ANTT_CACHE_DIR: cache },
     });
+    t.after(() => server.kill()); // or a failed assertion would leave it running, and the run with it
     let buffer = Buffer.alloc(0);
     const waiting = [];
     const messages = [];
@@ -203,7 +270,7 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
       return new Promise((resolve) => waiting.push({ match, resolve }));
     };
     const uri = `file://${path.join(dir, "src", "Foo.antt")}`;
-    send({ id: 1, method: "initialize", params: { processId: process.pid, rootUri: `file://${dir}`, capabilities: {} } });
+    send({ id: 1, method: "initialize", params: { processId: process.pid, rootUri: `file://${workspace}`, capabilities: {} } });
     const started = await next((m) => m.id === 1);
     assert.ok(started.result.capabilities.hoverProvider);
     send({ method: "initialized", params: {} });
