@@ -42,12 +42,95 @@ function home(args) {
   );
 }
 
-// The path a project file names the library by: relative when this package lies inside
-// the project (a local install), so that the file reads the same on every machine.
-function mountPath(projectDir, target) {
-  const relative = path.relative(projectDir, target);
-  const inside = relative && !relative.startsWith("..") && !path.isAbsolute(relative);
-  return inside ? relative.split(path.sep).join("/") : target;
+const PROJECT_FILE = "antt-project.json";
+const LINK = ".antt/lib";
+
+// The path a project file names the library by, the same on every machine: the package's own
+// path when it is installed in the project, else a link in the project that this launcher makes.
+function libraryPath(projectDir) {
+  const relative = path.relative(projectDir, path.join(HOME, "lib"));
+  const inside = !relative.startsWith("..") && !path.isAbsolute(relative);
+  return inside ? relative.split(path.sep).join("/") : LINK;
+}
+
+// Points <projectDir>/.antt/lib at this package's library. Leaves anything there that is not
+// a link of ours: a real folder at .antt/lib, or a .antt that is itself a link.
+function makeLink(projectDir) {
+  const folder = path.join(projectDir, ".antt");
+  const link = path.join(projectDir, LINK);
+  const target = path.join(HOME, "lib");
+  try {
+    fs.mkdirSync(folder, { recursive: true });
+    if (!fs.lstatSync(folder).isDirectory()) return;
+    const there = fs.lstatSync(link, { throwIfNoEntry: false });
+    if (there && !there.isSymbolicLink()) return;
+    if (there && fs.readlinkSync(link) === target) return;
+    const ignore = path.join(folder, ".gitignore");
+    if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, "*\n");
+    // Made aside and renamed, so that a command running beside this one never finds it missing.
+    const aside = `${link}.${process.pid}`;
+    fs.symlinkSync(target, aside, "junction");
+    fs.renameSync(aside, link);
+  } catch (error) {
+    process.stderr.write(`antt: could not link the library at ${link}: ${error.message}\n`);
+  }
+}
+
+// Makes the link of the project in `dir` if its file mounts one, and of the projects it mounts.
+function linkProject(dir, seen) {
+  if (seen.has(dir)) return;
+  seen.add(dir);
+  let mounts;
+  try {
+    mounts = Object.values(JSON.parse(fs.readFileSync(path.join(dir, PROJECT_FILE), "utf8")).mounts || {});
+  } catch {
+    return; // no project file, or one that antt itself will report
+  }
+  const own = (mount) => mount === LINK || mount.startsWith(`${LINK}/`);
+  const paths = mounts.filter((mount) => typeof mount === "string");
+  if (paths.some(own)) makeLink(dir);
+  for (const mount of paths) if (!own(mount)) linkProject(path.resolve(dir, mount), seen);
+}
+
+// The nearest folder with a project file, from `start` upward.
+function projectAbove(start) {
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, PROJECT_FILE))) return dir;
+    if (dir === path.dirname(dir)) return undefined;
+  }
+}
+
+// The folders with a project file below `top`, nearest first. It stops after half a
+// second, so that a language server started in a very large folder still starts soon.
+function projectsBelow(top) {
+  const found = [];
+  const folders = [top];
+  const end = Date.now() + 500;
+  for (let i = 0; i < folders.length && Date.now() < end; i++) {
+    let entries;
+    try {
+      entries = fs.readdirSync(folders[i], { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name === PROJECT_FILE) found.push(folders[i]);
+      else if (entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules") {
+        folders.push(path.join(folders[i], entry.name));
+      }
+    }
+  }
+  return found;
+}
+
+// Makes the links that a command will need: for the project of the current folder and of each
+// path it names. A language server is told its files later, so it gets every project below it.
+function makeLinks(args) {
+  const starts = [process.cwd(), ...args.filter((arg) => !arg.startsWith("-")).map((arg) => path.resolve(arg))];
+  const projects = starts.map(projectAbove).filter(Boolean);
+  if (args[0] === "lsp") projects.push(...projectsBelow(process.cwd()));
+  const seen = new Set();
+  for (const dir of projects) linkProject(dir, seen);
 }
 
 function init(args) {
@@ -58,11 +141,10 @@ function init(args) {
     "folder's name. If the project file exists, only its `std` and `native` mounts are set again.";
   if (args.length > 1 || (args[0] || "").startsWith("-")) fail(usage);
   const dir = process.cwd();
-  const file = path.join(dir, "antt-project.json");
-  const mounts = {
-    std: mountPath(dir, path.join(HOME, "lib")),
-    native: mountPath(dir, path.join(HOME, "lib", "native")),
-  };
+  const file = path.join(dir, PROJECT_FILE);
+  const library = libraryPath(dir);
+  const mounts = { std: library, native: `${library}/native` };
+  if (library === LINK) makeLink(dir);
   if (fs.existsSync(file)) {
     let project;
     try {
@@ -95,11 +177,13 @@ function init(args) {
 }
 
 function run(args) {
-  const child = spawn(binary(), args, { stdio: "inherit" });
+  const executable = binary();
+  makeLinks(args);
+  const child = spawn(executable, args, { stdio: "inherit" });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
     process.on(signal, () => child.kill(signal));
   }
-  child.on("error", (error) => fail(`could not start ${binary()}: ${error.message}`));
+  child.on("error", (error) => fail(`could not start ${executable}: ${error.message}`));
   child.on("exit", (code, signal) => {
     if (signal) {
       process.removeAllListeners(signal);
