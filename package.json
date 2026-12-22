@@ -1,6 +1,6 @@
 {
   "name": "antt-packaging",
-  "version": "0.0.261220",
+  "version": "0.0.261222",
   "private": true,
   "description": "Builds the npm packages @zeroae/antt and @zeroae/antt-<platform> from anthropics/rattle",
   "license": "Apache-2.0",
