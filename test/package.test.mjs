@@ -52,7 +52,7 @@ todo a b p = rw p ?rest
 
 describe("@zeroae/antt", { skip }, () => {
   before(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "antt-test-"));
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "antt-test-"))); // macOS keeps its temporary folder behind a link
     cache = path.join(tmp, "cache");
     const prefix = path.join(tmp, "global");
     globalHome = install(tmp, prefix, "antt");

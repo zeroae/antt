@@ -132,7 +132,7 @@ function client(t, cwd, { initialize = true } = {}) {
 
 describe("antt mcp", { skip, timeout: 120_000 }, () => {
   before(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "antt-mcp-test-"));
+    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "antt-mcp-test-"))); // macOS keeps its temporary folder behind a link
     cache = path.join(tmp, "cache");
     const prefix = path.join(tmp, "global");
     home = install(tmp, prefix, "antt");
