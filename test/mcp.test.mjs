@@ -419,17 +419,19 @@ describe("antt mcp", { skip, timeout: 120_000 }, () => {
     const top = fs.mkdtempSync(path.join(tmp, "mcp-shared-"));
     const write = (name, mounts, text) => {
       fs.mkdirSync(path.join(top, name, "src"), { recursive: true });
-      fs.writeFileSync(path.join(top, name, "antt-project.json"), JSON.stringify({ name, mounts, "native-extensions": ["nat"] }));
+      fs.writeFileSync(path.join(top, name, "antt-project.json"), JSON.stringify({ name: path.basename(name), mounts, "native-extensions": ["nat"] }));
       fs.writeFileSync(path.join(top, name, "src", "Lib.antt"), text);
     };
-    write("base", LINKED, "from std.Path use refl, ◌≡◌\n\npub same : (A : Type 0) → A ≡ A\nsame A = refl\n");
+    // The server finds what lies deeper later: `one` and `two`, what each mounts, then `z`, which ties them together.
+    write("libs/deep/z", { ...LINKED, base_one: "../../base_one", base_two: "../../base_two" }, "");
+    for (const app of ["one", "two"]) write(`libs/base_${app}`, LINKED, "from std.Path use refl, ◌≡◌\n\npub same : (A : Type 0) → A ≡ A\nsame A = refl\n");
     for (const app of ["one", "two"]) {
       install(tmp, path.join(top, app), "antt");
       installLibrary(path.join(top, app), "extra");
       write(
         app,
-        { ...LINKED, base: "../base", extra: "node_modules/@zeroae/antt-extra" },
-        "from base use same\nfrom extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n\npub ok2 : (A : Type 0) → A ≡ A\nok2 = same\n",
+        { ...LINKED, [`base_${app}`]: `../libs/base_${app}`, extra: "node_modules/@zeroae/antt-extra" },
+        `from base_${app} use same\nfrom extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n\npub ok2 : (A : Type 0) → A ≡ A\nok2 = same\n`,
       );
     }
     const mcp = client(t, top);
