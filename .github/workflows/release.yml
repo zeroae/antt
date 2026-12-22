@@ -22,6 +22,8 @@ jobs:
             runner: ubuntu-22.04
           - platform: linux-arm64
             runner: ubuntu-22.04-arm
+          - platform: darwin-arm64
+            runner: macos-15
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     steps:
@@ -58,7 +60,8 @@ jobs:
           ./scripts/build.sh --fetch-only
           node scripts/assemble.mjs --checkout work/rattle \
             --binary linux-x64=binaries/antt-linux-x64/antt \
-            --binary linux-arm64=binaries/antt-linux-arm64/antt
+            --binary linux-arm64=binaries/antt-linux-arm64/antt \
+            --binary darwin-arm64=binaries/antt-darwin-arm64/antt
           npm test
           mkdir tarballs
           for package in dist/*/; do npm pack --pack-destination tarballs "$package"; done
