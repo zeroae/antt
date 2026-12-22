@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { DIST, PLATFORM, ROOT, install, skip } from "./installed.mjs";
+import { DIST, PLATFORM, ROOT, install, installLibrary, skip } from "./installed.mjs";
 
 let tmp;
 let globalHome; // @zeroae/antt installed outside any project
@@ -269,57 +269,11 @@ describe("@zeroae/antt", { skip }, () => {
     assert.equal(code, 0);
   });
 
-  // Creates a read-only third-party AnTT library npm package under `<prefix>/node_modules/@zeroae/antt-<libName>`.
-  function installExtraPkg(prefix, libName, { readOnly = true } = {}) {
-    const dir = path.join(prefix, "node_modules", "@zeroae", `antt-${libName}`);
-    fs.mkdirSync(path.join(dir, "src"), { recursive: true });
-    fs.writeFileSync(
-      path.join(dir, "package.json"),
-      JSON.stringify({
-        name: `@zeroae/antt-${libName}`,
-        version: "0.1.0",
-        peerDependencies: { "@zeroae/antt": ">=0.0.0" },
-        antt: { format: 1, libraries: { [libName]: "." } },
-      }),
-    );
-    fs.writeFileSync(
-      path.join(dir, "antt-project.json"),
-      JSON.stringify({
-        name: libName,
-        mounts: { std: "../antt/lib", native: "../antt/lib/native" },
-        "native-extensions": ["nat"],
-      }),
-    );
-    fs.writeFileSync(
-      path.join(dir, "src", "Lib.antt"),
-      "from std.Path use refl, ◌≡◌\n\npub extra_id : (A : Type 0) → A ≡ A\nextra_id A = refl\n",
-    );
-    if (readOnly) {
-      const lock = (p) => {
-        if (fs.lstatSync(p).isDirectory()) {
-          for (const e of fs.readdirSync(p)) lock(path.join(p, e));
-        }
-        fs.chmodSync(p, 0o555);
-      };
-      lock(dir);
-    }
-    return dir;
-  }
-
-  function unlockTree(dir) {
-    if (!fs.existsSync(dir)) return;
-    fs.chmodSync(dir, 0o755);
-    if (fs.lstatSync(dir).isDirectory()) {
-      for (const e of fs.readdirSync(dir)) unlockTree(path.join(dir, e));
-    }
-  }
-
   test("init mounts locally installed npm AnTT libraries by relative path with zero writes inside node_modules", (t) => {
     const dir = project("pkg-local");
     const localHome = install(tmp, dir, "antt");
     install(tmp, dir, `antt-${PLATFORM}`);
-    const extraDir = installExtraPkg(dir, "extra", { readOnly: true });
-    t.after(() => unlockTree(extraDir));
+    const extraDir = installLibrary(dir, "extra", { t });
 
     const made = antt(localHome, ["init", "app"], { cwd: dir });
     assert.equal(made.status, 0, made.stderr);
@@ -343,8 +297,7 @@ describe("@zeroae/antt", { skip }, () => {
     const sharedPrefix = project("npx-shared");
     const sharedHome = install(tmp, sharedPrefix, "antt");
     install(tmp, sharedPrefix, `antt-${PLATFORM}`);
-    const extraDir = installExtraPkg(sharedPrefix, "extra", { readOnly: true });
-    t.after(() => unlockTree(extraDir));
+    const extraDir = installLibrary(sharedPrefix, "extra", { t });
 
     const dir = project("npx-app");
     const made = antt(sharedHome, ["init", "npx_app"], { cwd: dir });
@@ -377,8 +330,7 @@ describe("@zeroae/antt", { skip }, () => {
     const mono = project("mono");
     install(tmp, mono, "antt");
     install(tmp, mono, `antt-${PLATFORM}`);
-    const extraDir = installExtraPkg(mono, "extra", { readOnly: true });
-    t.after(() => unlockTree(extraDir));
+    const extraDir = installLibrary(mono, "extra", { t });
 
     // Existing project in a monorepo subfolder, run via globalHome: should mount .antt/pkg/extra
     // and point .antt/lib at the monorepo's sibling @zeroae/antt/lib (no duplicate std error).
@@ -427,8 +379,7 @@ describe("@zeroae/antt", { skip }, () => {
     const sharedPrefix = project("guard-shared");
     const sharedHome = install(tmp, sharedPrefix, "antt");
     install(tmp, sharedPrefix, `antt-${PLATFORM}`);
-    const extraDir = installExtraPkg(sharedPrefix, "extra", { readOnly: true });
-    t.after(() => unlockTree(extraDir));
+    const extraDir = installLibrary(sharedPrefix, "extra", { t });
 
     const dir = project("guard-app");
     write(dir, "guard_app", { ...LINKED, extra: ".antt/pkg/extra" });
@@ -436,5 +387,122 @@ describe("@zeroae/antt", { skip }, () => {
     fs.writeFileSync(path.join(dir, ".antt", "pkg", "extra", "mine"), "");
     antt(sharedHome, ["check", "src"], { cwd: dir });
     assert.ok(fs.existsSync(path.join(dir, ".antt", "pkg", "extra", "mine")), "a real folder under .antt/pkg/ stays");
+  });
+
+  const USES_EXTRA = "from extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n";
+  const mountsOf = (dir) => JSON.parse(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8")).mounts;
+  const stdIn = (prefix) => path.join(prefix, "node_modules", "@zeroae", "antt", "lib");
+
+  // `base` alone needs no particular library; `app` mounts it, and `mid` mounts it beside a package.
+  function monorepo(t) {
+    const mono = project("graph");
+    install(tmp, mono, "antt");
+    installLibrary(mono, "extra", { t });
+    const [base, mid, app] = ["base", "mid", "deep/app"].map((name) => path.join(mono, name));
+    write(base, "base", LINKED);
+    write(mid, "mid", { ...LINKED, base: "../base", extra: ".antt/pkg/extra" });
+    fs.writeFileSync(path.join(mid, "src", "Lib.antt"), USES_EXTRA);
+    write(app, "app", { ...LINKED, mid: "../../mid" });
+    return { mono, base, mid, app };
+  }
+
+  test("a package that only a mounted project mounts sets the library of the whole graph", (t) => {
+    const { mono, base, mid, app } = monorepo(t);
+    const checked = antt(globalHome, ["check", "src"], { cwd: app });
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    for (const dir of [base, mid, app]) assert.equal(fs.readlinkSync(linkOf(dir)), stdIn(mono), dir);
+  });
+
+  test("a language server gives projects that share one the same library, in whatever order it finds them", (t) => {
+    const { mono, base, mid, app } = monorepo(t);
+    antt(globalHome, ["lsp", "--stdio"], { cwd: mono });
+    for (const dir of [base, mid, app]) assert.equal(fs.readlinkSync(linkOf(dir)), stdIn(mono), dir);
+  });
+
+  test("libraries of one workspace that npm links into node_modules get mounts without a cycle", () => {
+    const mono = project("workspace");
+    const names = ["one", "two", "three"];
+    for (const name of names) {
+      const installed = installLibrary(mono, name, { mounts: LINKED });
+      fs.mkdirSync(path.join(mono, "packages"), { recursive: true });
+      fs.renameSync(installed, path.join(mono, "packages", name));
+      fs.symlinkSync(path.join(mono, "packages", name), installed);
+    }
+    for (const name of names) {
+      const made = antt(globalHome, ["init"], { cwd: path.join(mono, "packages", name), timeout: 20_000 });
+      assert.equal(made.status, 0, made.stderr);
+    }
+    for (const name of names) {
+      const checked = antt(globalHome, ["check", "src"], { cwd: path.join(mono, "packages", name), timeout: 20_000 });
+      assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    }
+    // A cycle that someone writes by hand is antt's to report, and does not hang the launcher.
+    for (const name of names) {
+      write(path.join(mono, "packages", name), name, { ...LINKED, ...Object.fromEntries(names.filter((n) => n !== name).map((n) => [n, `.antt/pkg/${n}`])) });
+    }
+    const cycle = antt(globalHome, ["check", "src"], { cwd: path.join(mono, "packages", "one"), timeout: 20_000 });
+    assert.equal(cycle.status, 2, "it ends");
+    assert.match(cycle.stderr, /cycle/);
+  });
+
+  test("a package's own copy of the library is found where pnpm keeps it", (t) => {
+    const mono = project("pnpm");
+    const store = path.join(mono, "node_modules", ".pnpm", "extra@0.1.0");
+    install(tmp, store, "antt");
+    const extraDir = installLibrary(store, "extra", { t });
+    fs.mkdirSync(path.join(mono, "node_modules", "@zeroae"));
+    fs.symlinkSync(extraDir, path.join(mono, "node_modules", "@zeroae", "antt-extra"));
+    assert.equal(antt(globalHome, ["init", "app"], { cwd: mono }).status, 0);
+    fs.writeFileSync(path.join(mono, "src", "Lib.antt"), USES_EXTRA);
+    const checked = antt(globalHome, ["check", "src"], { cwd: mono });
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    assert.equal(fs.readlinkSync(linkOf(mono)), stdIn(store));
+  });
+
+  test("init leaves out a package that would make each check fail, and says why", () => {
+    const shared = project("two-copies");
+    const sharedHome = install(tmp, shared, "antt");
+    install(tmp, shared, `antt-${PLATFORM}`);
+    installLibrary(shared, "far");
+    const dir = project("two-copies-app");
+    install(tmp, dir, "antt");
+    installLibrary(dir, "extra");
+    const linked = installLibrary(dir, "linked", { mounts: LINKED });
+    const made = antt(sharedHome, ["init", "app"], { cwd: dir });
+    assert.equal(made.status, 0, made.stderr);
+    assert.deepEqual(mountsOf(dir), { ...LINKED, extra: "node_modules/@zeroae/antt-extra" });
+    assert.match(made.stderr, /did not mount far .*made for the library at/);
+    assert.match(made.stderr, /did not mount linked .*under \.antt\//);
+    fs.writeFileSync(path.join(dir, "src", "Lib.antt"), USES_EXTRA);
+    assert.equal(antt(sharedHome, ["check", "src"], { cwd: dir }).status, 0);
+
+    // Mounted by hand it still fails in antt's own words, and nothing is written into the package.
+    write(dir, "app", { ...LINKED, linked: "node_modules/@zeroae/antt-linked" });
+    antt(sharedHome, ["check", "src"], { cwd: dir });
+    assert.ok(!fs.existsSync(path.join(linked, ".antt")));
+  });
+
+  test("init finds a library with a hyphen in its name, and keeps a mount chosen among installed packages", () => {
+    const dir = project("choice");
+    const home = install(tmp, dir, "antt");
+    install(tmp, dir, `antt-${PLATFORM}`);
+    const scoped = { std: "../@zeroae/antt/lib", native: "../@zeroae/antt/lib/native" }; // as the README says for an unscoped package
+    installLibrary(dir, "extra", { npmName: "a-extra", mounts: scoped });
+    installLibrary(dir, "extra", { npmName: "b-extra", mounts: scoped });
+    installLibrary(dir, "two-words");
+    write(dir, "app", { std: "/old", native: "/old/native", extra: "node_modules/b-extra" });
+    assert.equal(antt(home, ["init"], { cwd: dir }).status, 0);
+    assert.equal(mountsOf(dir).extra, "node_modules/b-extra");
+    assert.equal(mountsOf(dir)["two-words"], "node_modules/@zeroae/antt-two-words");
+    const checked = antt(home, ["check", "src"], { cwd: dir });
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  });
+
+  test("a library that someone keeps at .antt/lib is not hidden from git", () => {
+    const dir = project("vendored");
+    write(dir, "vendored", LINKED);
+    fs.cpSync(path.join(globalHome, "lib"), path.join(dir, ".antt", "lib"), { recursive: true });
+    assert.equal(antt(globalHome, ["check", "src"], { cwd: dir }).status, 0);
+    assert.ok(!fs.existsSync(path.join(dir, ".antt", ".gitignore")));
   });
 });

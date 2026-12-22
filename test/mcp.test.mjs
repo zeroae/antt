@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { PLATFORM, install, skip } from "./installed.mjs";
+import { PLATFORM, install, installLibrary, skip } from "./installed.mjs";
 
 let tmp;
 let home; // @zeroae/antt installed outside any project
@@ -379,40 +379,7 @@ describe("antt mcp", { skip, timeout: 120_000 }, () => {
     const top = fs.mkdtempSync(path.join(tmp, "mcp-pkg-"));
     install(tmp, top, "antt");
     install(tmp, top, `antt-${PLATFORM}`);
-    const extraDir = path.join(top, "node_modules", "@zeroae", "antt-extra");
-    fs.mkdirSync(path.join(extraDir, "src"), { recursive: true });
-    fs.writeFileSync(
-      path.join(extraDir, "package.json"),
-      JSON.stringify({
-        name: "@zeroae/antt-extra",
-        version: "0.1.0",
-        peerDependencies: { "@zeroae/antt": ">=0.0.0" },
-        antt: { format: 1, libraries: { extra: "." } },
-      }),
-    );
-    fs.writeFileSync(
-      path.join(extraDir, "antt-project.json"),
-      JSON.stringify({
-        name: "extra",
-        mounts: { std: "../antt/lib", native: "../antt/lib/native" },
-        "native-extensions": ["nat"],
-      }),
-    );
-    fs.writeFileSync(
-      path.join(extraDir, "src", "Lib.antt"),
-      "from std.Path use refl, ◌≡◌\n\npub extra_id : (A : Type 0) → A ≡ A\nextra_id A = refl\n",
-    );
-    const lock = (p) => {
-      if (fs.lstatSync(p).isDirectory()) for (const e of fs.readdirSync(p)) lock(path.join(p, e));
-      fs.chmodSync(p, 0o555);
-    };
-    const unlock = (p) => {
-      if (!fs.existsSync(p)) return;
-      fs.chmodSync(p, 0o755);
-      if (fs.lstatSync(p).isDirectory()) for (const e of fs.readdirSync(p)) unlock(path.join(p, e));
-    };
-    lock(extraDir);
-    t.after(() => unlock(extraDir));
+    const extraDir = installLibrary(top, "extra", { t });
 
     // Start external (npx-like) `home` MCP server BEFORE the project exists, then create the project
     // mounting `.antt/pkg/extra` and query diagnostics, hover and definition on it.

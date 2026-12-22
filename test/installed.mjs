@@ -20,3 +20,43 @@ export function install(tmp, prefix, folder) {
   execFileSync("tar", ["-xzf", path.join(tmp, tarball), "-C", to, "--strip-components=1"]);
   return to;
 }
+
+function chmodTree(dir, mode) {
+  if (fs.lstatSync(dir).isSymbolicLink()) return;
+  if (mode & 0o200) fs.chmodSync(dir, mode);
+  if (fs.lstatSync(dir).isDirectory()) for (const entry of fs.readdirSync(dir)) chmodTree(path.join(dir, entry), mode);
+  fs.chmodSync(dir, mode);
+}
+
+// Installs a third-party AnTT library as node_modules/<npmName> under `prefix`. With a test context
+// `t` it is read-only until the test ends.
+export function installLibrary(prefix, lib, { npmName = `@zeroae/antt-${lib}`, mounts, t } = {}) {
+  const dir = path.join(prefix, "node_modules", npmName);
+  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "package.json"),
+    JSON.stringify({
+      name: npmName,
+      version: "0.1.0",
+      peerDependencies: { "@zeroae/antt": ">=0.0.0" },
+      antt: { format: 1, libraries: { [lib]: "." } },
+    }),
+  );
+  fs.writeFileSync(
+    path.join(dir, "antt-project.json"),
+    JSON.stringify({
+      name: lib,
+      mounts: mounts ?? { std: "../antt/lib", native: "../antt/lib/native" },
+      "native-extensions": ["nat"],
+    }),
+  );
+  fs.writeFileSync(
+    path.join(dir, "src", "Lib.antt"),
+    "from std.Path use refl, ◌≡◌\n\npub extra_id : (A : Type 0) → A ≡ A\nextra_id A = refl\n",
+  );
+  if (t) {
+    chmodTree(dir, 0o555);
+    t.after(() => chmodTree(dir, 0o755));
+  }
+  return dir;
+}
