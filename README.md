@@ -91,6 +91,12 @@ An npm package is discovered by `@zeroae/antt` when its `package.json` declares 
 - Inside the published package's `antt-project.json`, mount `std`/`native`/`solver` via the sibling peer dependency (`"std": "../antt/lib"` for scoped `@zeroae/*` packages, or `"../../@zeroae/antt/lib"` for unscoped packages). That keeps `node_modules/` strictly read-only across npm, yarn, bun and pnpm.
 - When a project links `.antt/pkg/<name>` to a package whose `node_modules/` also holds `@zeroae/antt`, the launcher points `.antt/lib` at that same sibling `@zeroae/antt/lib` so AnTT sees one canonical `std` library.
 
+### Editors and MCP with npm libraries
+
+- **`antt lsp --stdio`** links `.antt/lib` and `.antt/pkg/<name>` for every project below the workspace when it starts. If you install a new npm library while the editor is open, restart the language server (or run `antt init` / `antt check`).
+- **`antt mcp`** links `.antt/lib` and `.antt/pkg/<name>` dynamically on every tool call (`diagnostics`, `hover`, `definition`), including for projects or worktrees created after the server started.
+- A fixed MCP config (`npx -y @zeroae/antt mcp`) automatically discovers libraries installed in the project's (or monorepo root's) `node_modules/`, with no per-repo MCP config changes. If a project has no local `node_modules/` and relies on ephemeral `npx -p`, pass the same `-p` packages in the MCP args (`["-y", "-p", "@zeroae/antt", "-p", "@zeroae/antt-distributed", "antt", "mcp"]`).
+
 ## Editors
 
 `antt lsp --stdio` is a language server: diagnostics with each hole's goal, hover, go to definition, formatting and semantic tokens.
