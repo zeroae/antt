@@ -268,4 +268,173 @@ describe("@zeroae/antt", { skip }, () => {
     const code = await new Promise((resolve) => server.on("exit", resolve));
     assert.equal(code, 0);
   });
+
+  // Creates a read-only third-party AnTT library npm package under `<prefix>/node_modules/@zeroae/antt-<libName>`.
+  function installExtraPkg(prefix, libName, { readOnly = true } = {}) {
+    const dir = path.join(prefix, "node_modules", "@zeroae", `antt-${libName}`);
+    fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, "package.json"),
+      JSON.stringify({
+        name: `@zeroae/antt-${libName}`,
+        version: "0.1.0",
+        peerDependencies: { "@zeroae/antt": ">=0.0.0" },
+        antt: { format: 1, libraries: { [libName]: "." } },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "antt-project.json"),
+      JSON.stringify({
+        name: libName,
+        mounts: { std: "../antt/lib", native: "../antt/lib/native" },
+        "native-extensions": ["nat"],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(dir, "src", "Lib.antt"),
+      "from std.Path use refl, ◌≡◌\n\npub extra_id : (A : Type 0) → A ≡ A\nextra_id A = refl\n",
+    );
+    if (readOnly) {
+      const lock = (p) => {
+        if (fs.lstatSync(p).isDirectory()) {
+          for (const e of fs.readdirSync(p)) lock(path.join(p, e));
+        }
+        fs.chmodSync(p, 0o555);
+      };
+      lock(dir);
+    }
+    return dir;
+  }
+
+  function unlockTree(dir) {
+    if (!fs.existsSync(dir)) return;
+    fs.chmodSync(dir, 0o755);
+    if (fs.lstatSync(dir).isDirectory()) {
+      for (const e of fs.readdirSync(dir)) unlockTree(path.join(dir, e));
+    }
+  }
+
+  test("init mounts locally installed npm AnTT libraries by relative path with zero writes inside node_modules", (t) => {
+    const dir = project("pkg-local");
+    const localHome = install(tmp, dir, "antt");
+    install(tmp, dir, `antt-${PLATFORM}`);
+    const extraDir = installExtraPkg(dir, "extra", { readOnly: true });
+    t.after(() => unlockTree(extraDir));
+
+    const made = antt(localHome, ["init", "app"], { cwd: dir });
+    assert.equal(made.status, 0, made.stderr);
+    const file = JSON.parse(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"));
+    assert.deepEqual(file.mounts, {
+      std: "node_modules/@zeroae/antt/lib",
+      native: "node_modules/@zeroae/antt/lib/native",
+      extra: "node_modules/@zeroae/antt-extra",
+    });
+    assert.ok(!fs.existsSync(path.join(dir, ".antt")), "a local install needs no link");
+
+    fs.writeFileSync(
+      path.join(dir, "src", "Lib.antt"),
+      "from extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n",
+    );
+    const checked = antt(localHome, ["check", "src"], { cwd: dir });
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  });
+
+  test("init and check discover packages beside @zeroae/antt (global / npx -p) and link them under .antt/pkg/", (t) => {
+    const sharedPrefix = project("npx-shared");
+    const sharedHome = install(tmp, sharedPrefix, "antt");
+    install(tmp, sharedPrefix, `antt-${PLATFORM}`);
+    const extraDir = installExtraPkg(sharedPrefix, "extra", { readOnly: true });
+    t.after(() => unlockTree(extraDir));
+
+    const dir = project("npx-app");
+    const made = antt(sharedHome, ["init", "npx_app"], { cwd: dir });
+    assert.equal(made.status, 0, made.stderr);
+    const file = JSON.parse(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"));
+    assert.deepEqual(file.mounts, {
+      std: ".antt/lib",
+      native: ".antt/lib/native",
+      extra: ".antt/pkg/extra",
+    });
+    assert.equal(fs.readlinkSync(path.join(dir, ".antt", "pkg", "extra")), extraDir);
+
+    fs.writeFileSync(
+      path.join(dir, "src", "Lib.antt"),
+      "from extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n",
+    );
+    // Simulate a fresh clone with .antt/ removed, then verify `antt check` recreates both links.
+    fs.rmSync(path.join(dir, ".antt"), { recursive: true });
+    const checked = antt(sharedHome, ["check", "src"], { cwd: dir });
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    assert.equal(fs.readlinkSync(path.join(dir, ".antt", "pkg", "extra")), extraDir);
+
+    // Git ignores everything under .antt/, including .antt/pkg/.
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    const seen = execFileSync("git", ["status", "--porcelain", "-uall"], { cwd: dir, encoding: "utf8" });
+    assert.deepEqual(seen.trim().split("\n").sort(), ["?? antt-project.json", "?? src/Lib.antt"]);
+  });
+
+  test("init adds newly installed packages to existing projects without clobbering custom mounts or self-mounting", (t) => {
+    const mono = project("mono");
+    install(tmp, mono, "antt");
+    install(tmp, mono, `antt-${PLATFORM}`);
+    const extraDir = installExtraPkg(mono, "extra", { readOnly: true });
+    t.after(() => unlockTree(extraDir));
+
+    // Existing project in a monorepo subfolder, run via globalHome: should mount .antt/pkg/extra
+    // and point .antt/lib at the monorepo's sibling @zeroae/antt/lib (no duplicate std error).
+    write(path.join(mono, "apps", "custom"), "custom", LINKED);
+    const sub = path.join(mono, "apps", "svc");
+    fs.mkdirSync(path.join(sub, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(sub, "antt-project.json"),
+      JSON.stringify({ name: "svc", mounts: { std: "/old", native: "/old/native", custom: "../custom" }, "native-extensions": ["nat"] }),
+    );
+    const updated = antt(globalHome, ["init"], { cwd: sub });
+    assert.equal(updated.status, 0, updated.stderr);
+    const file = JSON.parse(fs.readFileSync(path.join(sub, "antt-project.json"), "utf8"));
+    assert.deepEqual(file.mounts, {
+      std: ".antt/lib",
+      native: ".antt/lib/native",
+      custom: "../custom",
+      extra: ".antt/pkg/extra",
+    });
+    assert.equal(fs.readlinkSync(linkOf(sub)), path.join(mono, "node_modules", "@zeroae", "antt", "lib"));
+    fs.writeFileSync(
+      path.join(sub, "src", "Lib.antt"),
+      "from extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n",
+    );
+    const checked = antt(globalHome, ["check", "src"], { cwd: sub });
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+
+    // Custom mount with the same name as a discovered package is preserved untouched.
+    const fork = path.join(mono, "apps", "fork");
+    fs.mkdirSync(fork, { recursive: true });
+    fs.writeFileSync(
+      path.join(fork, "antt-project.json"),
+      JSON.stringify({ name: "fork", mounts: { std: ".antt/lib", native: ".antt/lib/native", extra: "../my-extra" } }),
+    );
+    assert.equal(antt(globalHome, ["init"], { cwd: fork }).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(fork, "antt-project.json"), "utf8")).mounts.extra, "../my-extra");
+
+    // A library never mounts itself when its own name matches a discovered package.
+    const selfDir = path.join(mono, "apps", "extra");
+    fs.mkdirSync(selfDir, { recursive: true });
+    assert.equal(antt(globalHome, ["init", "extra"], { cwd: selfDir }).status, 0);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(selfDir, "antt-project.json"), "utf8")).mounts.extra, undefined);
+  });
+
+  test("launcher leaves a real folder at .antt/pkg/<name> alone", (t) => {
+    const sharedPrefix = project("guard-shared");
+    const sharedHome = install(tmp, sharedPrefix, "antt");
+    install(tmp, sharedPrefix, `antt-${PLATFORM}`);
+    const extraDir = installExtraPkg(sharedPrefix, "extra", { readOnly: true });
+    t.after(() => unlockTree(extraDir));
+
+    const dir = project("guard-app");
+    write(dir, "guard_app", { ...LINKED, extra: ".antt/pkg/extra" });
+    fs.mkdirSync(path.join(dir, ".antt", "pkg", "extra"), { recursive: true });
+    fs.writeFileSync(path.join(dir, ".antt", "pkg", "extra", "mine"), "");
+    antt(sharedHome, ["check", "src"], { cwd: dir });
+    assert.ok(fs.existsSync(path.join(dir, ".antt", "pkg", "extra", "mine")), "a real folder under .antt/pkg/ stays");
+  });
 });
