@@ -152,7 +152,7 @@ function replaceSymlink(link, target) {
 function makeLink(projectDir, link, target) {
   const file = path.join(projectDir, link);
   try {
-    if (isRealFolder(file)) return;
+    if (isRealFolder(file) || fs.lstatSync(path.join(projectDir, ".antt"), { throwIfNoEntry: false })?.isSymbolicLink()) return;
     // A library that someone keeps at .antt/lib is theirs to commit, so only .antt/pkg is ignored then.
     const ignored = isRealFolder(path.join(projectDir, LINK)) ? PKG_LINK : ".antt";
     if (!ensureIgnoredFolder(path.join(projectDir, ignored))) return;
@@ -180,7 +180,7 @@ class MountGraph {
   #packages = new Map();
 
   // What the project file in `dir` asks for: whether it mounts the link .antt/lib, the packages it
-  // mounts under .antt/pkg, and the folders of the other projects that it mounts.
+  // mounts under .antt/pkg (undefined: not installed), and the folders of the other projects that it mounts.
   #project(dir) {
     if (this.#projects.has(dir)) return this.#projects.get(dir);
     const project = { dir, isStd: false, linksLib: false, packages: new Map(), mounted: [] };
@@ -197,23 +197,23 @@ class MountGraph {
     return project;
   }
 
+  // A path may lead through a link of another project too, as in "../other/.antt/lib". It then counts as
+  // that link, since where the link leads now, if it is there at all, is from an earlier command.
   #addMount(project, mount) {
-    const { dir } = project;
-    if ((mount === LINK || mount.startsWith(`${LINK}/`)) && !isRealFolder(path.join(dir, LINK))) {
-      project.linksLib = true;
-      return;
-    }
-    let folder = path.resolve(dir, mount);
-    if (mount.startsWith(`${PKG_LINK}/`)) {
-      const [name, ...below] = mount.slice(PKG_LINK.length + 1).split("/");
-      if (!isRealFolder(path.join(dir, PKG_LINK, name))) {
-        if (!this.#packages.has(dir)) this.#packages.set(dir, discoverPackages(dir));
-        const target = this.#packages.get(dir).get(name);
-        if (target) {
-          project.packages.set(name, target);
-          folder = path.join(target, ...below);
-        }
+    let folder = path.resolve(project.dir, mount);
+    const [, owner, link, name, below] = /^(.*?)\/(\.antt\/(?:lib|pkg\/([^/]+)))(?:\/(.*))?$/.exec(folder) || [];
+    const ownerDir = link && !isRealFolder(path.join(owner, link)) && realPath(owner);
+    if (ownerDir) {
+      const linking = this.#project(ownerDir);
+      if (linking !== project) project.mounted.push(ownerDir);
+      if (link === LINK) {
+        linking.linksLib = true;
+        return;
       }
+      if (!this.#packages.has(ownerDir)) this.#packages.set(ownerDir, discoverPackages(ownerDir));
+      const target = this.#packages.get(ownerDir).get(name);
+      linking.packages.set(name, target);
+      if (target) folder = path.join(target, below || "");
     }
     const real = realPath(folder);
     if (real) project.mounted.push(real);
@@ -232,27 +232,28 @@ const needsLinks = (project) => project.linksLib || project.packages.size > 0;
 
 // The library that some of `projects` mount by a path of their own, not by the link .antt/lib.
 // antt refuses two libraries named `std` in one check, so the links have to lead to this one.
-const mountedStd = (projects) => projects.find((project) => project.isStd)?.dir;
+// More than one is a conflict that no link can mend.
+const mountedStds = (projects) => projects.filter((project) => project.isStd).map((project) => project.dir);
 
 // Makes the links of the projects in `dirs` and of all that those mount. Projects that share one
 // with a link .antt/lib have to agree on where it leads, so they are linked as one group.
+// If they can't, because each brings a library of its own, the first of `dirs` has its way.
 function linkProjects(dirs) {
   const graph = new MountGraph();
   let groups = [];
   for (const dir of dirs) {
-    const group = new Set(graph.reach(dir));
-    const shares = (other) => [...other].some((project) => project.linksLib && group.has(project));
+    const reached = new Set(graph.reach(dir));
+    const shares = (group) => [...group].some((project) => project.linksLib && reached.has(project));
     const joined = groups.filter(shares);
-    groups = groups.filter((other) => !joined.includes(other));
-    for (const other of joined) for (const project of other) group.add(project);
-    groups.push(group);
+    groups = groups.filter((group) => !joined.includes(group));
+    groups.push(new Set([...joined, reached].flatMap((group) => [...group])));
   }
   for (const group of groups) {
-    const library = mountedStd([...group]) || path.join(HOME, "lib");
+    const library = mountedStds([...group])[0] || path.join(HOME, "lib");
     for (const project of group) {
       if (inNodeModules(project.dir)) continue; // an installed package is never written to
       if (project.linksLib) makeLink(project.dir, LINK, library);
-      for (const [name, target] of project.packages) makeLink(project.dir, `${PKG_LINK}/${name}`, target);
+      for (const [name, target] of project.packages) if (target) makeLink(project.dir, `${PKG_LINK}/${name}`, target);
     }
   }
 }
@@ -291,7 +292,8 @@ function projectsBelow(top) {
 // Makes the links that a command will need: for the project of the current folder and of each
 // path it names. A language server is told its files later, so it gets every project below it.
 function makeLinks(args) {
-  const starts = [process.cwd(), ...args.filter((arg) => !arg.startsWith("-")).map((arg) => path.resolve(arg))];
+  // The path that is checked comes last on the command line, and its project has the first say.
+  const starts = [...args.filter((arg) => !arg.startsWith("-")).map((arg) => path.resolve(arg)).reverse(), process.cwd()];
   const projects = starts.map(projectAbove).filter(Boolean);
   if (args[0] === "lsp") projects.push(...projectsBelow(process.cwd()));
   linkProjects(projects);
@@ -310,29 +312,38 @@ function mayMountPackage(dir, mounts, name) {
 // the installed packages' libraries. A package that would make every check fail is left out, with a word why.
 function initMounts(dir, name, current) {
   const graph = new MountGraph();
-  const packages = {};
-  const { std: _std, native: _native, ...others } = current;
-  const custom = Object.values(others).filter((mount) => typeof mount === "string" && !mount.startsWith(".antt/"));
-  let std = mountedStd(custom.flatMap((mount) => graph.reach(path.resolve(dir, mount))));
+  const library = libraryPath(dir);
+  const mounts = { ...current, std: library, native: `${library}/native` };
+  // The `std` that packages have to agree with: a copy that is installed in the project or kept at
+  // .antt/lib, else that of the project's own mounts, else that of the nearest package.
+  let std;
+  if (library !== LINK) std = path.join(HOME, "lib");
+  else if (isRealFolder(path.join(dir, LINK))) std = realPath(path.join(dir, LINK));
+  else {
+    const { std: _std, native: _native, ...others } = current;
+    const custom = Object.values(others).filter((mount) => typeof mount === "string" && !mount.startsWith(".antt/"));
+    std = mountedStds(custom.flatMap((mount) => graph.reach(path.resolve(dir, mount))))[0];
+  }
   for (const [libName, target] of discoverPackages(dir)) {
     if (libName === name || realPath(target) === dir || !mayMountPackage(dir, current, libName)) continue;
     const reached = graph.reach(target);
-    const packageStd = mountedStd(reached);
+    const stds = mountedStds(reached);
+    const wanted = std || stds[0];
+    const other = stds.find((found) => found !== wanted);
     let problem;
     if (reached.some((project) => project.dir === dir)) problem = "it mounts this project";
     else if (reached.some((project) => needsLinks(project) && inNodeModules(project.dir))) {
       problem = "it mounts a path under .antt/, which an installed package can't have";
-    } else if (std && packageStd && packageStd !== std) problem = `it is made for the library at ${packageStd}, and this project uses ${std}`;
+    } else if (other) problem = `it needs the library at ${other}, and another at ${wanted} is in use`;
     if (problem) {
-      process.stderr.write(`antt: did not mount ${libName} (${target}): ${problem}\n`);
+      process.stderr.write(`antt: left out ${libName} (${target}): ${problem}\n`);
+      delete mounts[libName]; // our own mount from before, if there is one
       continue;
     }
-    std = std || packageStd;
-    packages[libName] = mountPath(dir, target, `${PKG_LINK}/${libName}`);
+    std = wanted;
+    mounts[libName] = mountPath(dir, target, `${PKG_LINK}/${libName}`);
   }
-  // This package's own path is right only if the packages are made for this package's library too.
-  const library = std && std !== path.join(HOME, "lib") ? LINK : libraryPath(dir);
-  return { ...current, std: library, native: `${library}/native`, ...packages };
+  return mounts;
 }
 
 function init(args) {
@@ -358,7 +369,10 @@ function init(args) {
     if (args[0] && args[0] !== project.name) {
       fail(`antt-project.json already names the library ${JSON.stringify(project.name)}; run \`antt init\` without a name`);
     }
-    const current = project.mounts || {};
+    const current = project.mounts ?? {};
+    if (typeof current !== "object" || Array.isArray(current)) {
+      fail("the mounts in antt-project.json are no JSON object, so it is left as it is");
+    }
     const nextMounts = initMounts(dir, project.name, current);
     if (JSON.stringify(nextMounts) === JSON.stringify(current)) {
       linkProjects([dir]);
@@ -407,9 +421,8 @@ function mcp(args) {
     // A file may lie outside the working directory, or in a project that came after the start.
     link(file) {
       const dir = projectAbove(path.dirname(file));
-      if (dir) linked.add(dir);
       // All of them, since a project alone does not tell which library those that mount it need.
-      linkProjects(linked);
+      if (dir) linkProjects(new Set([dir, ...linked.add(dir)]));
     },
   });
 }

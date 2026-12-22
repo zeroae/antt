@@ -414,4 +414,28 @@ describe("antt mcp", { skip, timeout: 120_000 }, () => {
     const depHov = await mcp.answer("hover", { file: site[1], line: Number(site[2]), column: Number(site[3]) });
     assert.match(depHov, /\(A : Type 0\) → A ≡ A/);
   });
+
+  test("projects that share one but need different libraries are each answered with their own", async (t) => {
+    const top = fs.mkdtempSync(path.join(tmp, "mcp-shared-"));
+    const write = (name, mounts, text) => {
+      fs.mkdirSync(path.join(top, name, "src"), { recursive: true });
+      fs.writeFileSync(path.join(top, name, "antt-project.json"), JSON.stringify({ name, mounts, "native-extensions": ["nat"] }));
+      fs.writeFileSync(path.join(top, name, "src", "Lib.antt"), text);
+    };
+    write("base", LINKED, "from std.Path use refl, ◌≡◌\n\npub same : (A : Type 0) → A ≡ A\nsame A = refl\n");
+    for (const app of ["one", "two"]) {
+      install(tmp, path.join(top, app), "antt");
+      installLibrary(path.join(top, app), "extra");
+      write(
+        app,
+        { ...LINKED, base: "../base", extra: "node_modules/@zeroae/antt-extra" },
+        "from base use same\nfrom extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n\npub ok2 : (A : Type 0) → A ≡ A\nok2 = same\n",
+      );
+    }
+    const mcp = client(t, top);
+    await mcp.started;
+    for (const app of ["one", "two", "one"]) {
+      assert.doesNotMatch(await mcp.answer("diagnostics", { file: `${app}/src/Lib.antt` }), /: (?:error|warning): /, app);
+    }
+  });
 });

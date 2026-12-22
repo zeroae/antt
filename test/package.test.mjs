@@ -18,6 +18,7 @@ function antt(home, args, options = {}) {
     encoding: "utf8",
     env: { ...process.env, ANTT_CACHE_DIR: cache, TERM: "dumb", ...options.env },
     cwd: options.cwd,
+    timeout: options.timeout,
   });
 }
 
@@ -471,14 +472,14 @@ describe("@zeroae/antt", { skip }, () => {
     const made = antt(sharedHome, ["init", "app"], { cwd: dir });
     assert.equal(made.status, 0, made.stderr);
     assert.deepEqual(mountsOf(dir), { ...LINKED, extra: "node_modules/@zeroae/antt-extra" });
-    assert.match(made.stderr, /did not mount far .*made for the library at/);
-    assert.match(made.stderr, /did not mount linked .*under \.antt\//);
+    assert.match(made.stderr, /left out far .*needs the library at/);
+    assert.match(made.stderr, /left out linked .*under \.antt\//);
     fs.writeFileSync(path.join(dir, "src", "Lib.antt"), USES_EXTRA);
     assert.equal(antt(sharedHome, ["check", "src"], { cwd: dir }).status, 0);
 
     // Mounted by hand it still fails in antt's own words, and nothing is written into the package.
     write(dir, "app", { ...LINKED, linked: "node_modules/@zeroae/antt-linked" });
-    antt(sharedHome, ["check", "src"], { cwd: dir });
+    assert.match(antt(sharedHome, ["check", "src"], { cwd: dir }).stderr, /cannot mount/);
     assert.ok(!fs.existsSync(path.join(linked, ".antt")));
   });
 
@@ -486,9 +487,9 @@ describe("@zeroae/antt", { skip }, () => {
     const dir = project("choice");
     const home = install(tmp, dir, "antt");
     install(tmp, dir, `antt-${PLATFORM}`);
-    const scoped = { std: "../@zeroae/antt/lib", native: "../@zeroae/antt/lib/native" }; // as the README says for an unscoped package
-    installLibrary(dir, "extra", { npmName: "a-extra", mounts: scoped });
-    installLibrary(dir, "extra", { npmName: "b-extra", mounts: scoped });
+    const sibling = { std: "../@zeroae/antt/lib", native: "../@zeroae/antt/lib/native" }; // as the README says for an unscoped package
+    installLibrary(dir, "extra", { npmName: "a-extra", mounts: sibling });
+    installLibrary(dir, "extra", { npmName: "b-extra", mounts: sibling });
     installLibrary(dir, "two-words");
     write(dir, "app", { std: "/old", native: "/old/native", extra: "node_modules/b-extra" });
     assert.equal(antt(home, ["init"], { cwd: dir }).status, 0);
@@ -498,21 +499,64 @@ describe("@zeroae/antt", { skip }, () => {
     assert.equal(checked.status, 0, checked.stdout + checked.stderr);
   });
 
-  test("a library that someone keeps at .antt/lib is not hidden from git", () => {
-    const dir = project("vendored");
-    write(dir, "vendored", LINKED);
-    fs.cpSync(path.join(globalHome, "lib"), path.join(dir, ".antt", "lib"), { recursive: true });
-    assert.equal(antt(globalHome, ["check", "src"], { cwd: dir }).status, 0);
-    assert.ok(!fs.existsSync(path.join(dir, ".antt", ".gitignore")));
+  test("init drops its own mount of a package that no longer fits", () => {
+    const shared = project("refit");
+    const sharedHome = install(tmp, shared, "antt");
+    install(tmp, shared, `antt-${PLATFORM}`);
+    installLibrary(shared, "far");
+    const dir = project("refit-app");
+    assert.equal(antt(sharedHome, ["init", "app"], { cwd: dir }).status, 0);
+    assert.equal(mountsOf(dir).far, ".antt/pkg/far");
+    install(tmp, dir, "antt");
+    installLibrary(dir, "extra");
+    assert.match(antt(sharedHome, ["init"], { cwd: dir }).stderr, /left out far/);
+    assert.deepEqual(mountsOf(dir), { ...LINKED, extra: "node_modules/@zeroae/antt-extra" });
+    const checked = antt(sharedHome, ["check", "src"], { cwd: dir });
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+  });
+
+  test("a library installed in the project, or kept at .antt/lib, stays the project's own", (t) => {
+    const mono = project("pinned");
+    install(tmp, mono, "antt");
+    installLibrary(mono, "extra", { t });
+    const pinned = path.join(mono, "pinned");
+    const pinnedHome = install(tmp, pinned, "antt");
+    install(tmp, pinned, `antt-${PLATFORM}`);
+    assert.match(antt(pinnedHome, ["init"], { cwd: pinned }).stderr, /left out extra/);
+    assert.deepEqual(mountsOf(pinned), { std: "node_modules/@zeroae/antt/lib", native: "node_modules/@zeroae/antt/lib/native" });
+
+    const kept = path.join(mono, "kept");
+    write(kept, "kept", LINKED);
+    fs.cpSync(path.join(globalHome, "lib"), path.join(kept, ".antt", "lib"), { recursive: true });
+    installLibrary(kept, "plain", { mounts: {} });
+    write(kept, "kept", { ...LINKED, extra: ".antt/pkg/extra" });
+    assert.match(antt(globalHome, ["init"], { cwd: kept }).stderr, /left out extra/);
+    assert.deepEqual(mountsOf(kept), { ...LINKED, plain: "node_modules/@zeroae/antt-plain" });
+    // Links beside the kept library are ignored, and the library is not.
+    write(kept, "kept", { ...LINKED, extra: ".antt/pkg/extra" });
+    antt(globalHome, ["check", "src"], { cwd: kept });
+    assert.ok(fs.existsSync(path.join(kept, ".antt", "pkg", ".gitignore")));
+    assert.ok(!fs.existsSync(path.join(kept, ".antt", ".gitignore")));
+  });
+
+  test("a mount through another project's link follows the link's new place, not its old one", (t) => {
+    const { mono, mid } = monorepo(t);
+    const user = path.join(mono, "user");
+    write(user, "user", { std: "../mid/.antt/lib", mid: "../mid" });
+    fs.mkdirSync(path.join(mid, ".antt"));
+    fs.symlinkSync(path.join(globalHome, "lib"), linkOf(mid));
+    const checked = antt(globalHome, ["check", "src"], { cwd: user });
+    assert.equal(checked.status, 0, checked.stdout + checked.stderr);
+    assert.equal(fs.readlinkSync(linkOf(mid)), stdIn(mono));
   });
 
   test("init leaves a project file that is no JSON object as it is", () => {
-    for (const text of ["null", "[]"]) {
+    for (const text of ["null", "[]", '{"name":"a","mounts":"b"}']) {
       const dir = project("no-object");
       fs.writeFileSync(path.join(dir, "antt-project.json"), text);
       const made = antt(globalHome, ["init"], { cwd: dir });
       assert.equal(made.status, 2);
-      assert.match(made.stderr, /is no JSON object/);
+      assert.match(made.stderr, /no JSON object/);
       assert.equal(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"), text);
     }
   });
