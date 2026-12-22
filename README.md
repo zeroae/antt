@@ -19,12 +19,13 @@ antt check src                  # exit 0: no hole and no error
 
 Every command of upstream's `antt` works as upstream documents it: `antt check`, `antt info`, `antt type`, `antt nf`, `antt fmt`, `antt lsp --stdio` and the rest. `antt help` lists them.
 
-The package adds two commands:
+The package adds three commands:
 
 | Command | What it does |
 |---|---|
 | `antt init [NAME]` | Starts a project in the current folder, with the bundled library mounted as `std` and `native`. In a folder that has a project file, it only sets those two mounts again. |
 | `antt home [lib\|docs\|native]` | Prints where the package is, or one folder in it. Start reading at `$(antt home docs)/primer.md`. |
+| `antt mcp` | Serves the language server to MCP clients, as three tools. See [Agents](#agents). |
 
 A project names its libraries by path. `antt init` writes the path `.antt/lib`, a link to the bundled library, so the project file is the same on every machine. Git ignores the link: each `antt` command, the language server included, makes it where it is missing and points it at the package that runs. Commit `antt-project.json`, and a fresh clone checks with no setup.
 
@@ -37,6 +38,33 @@ The bundled library also has `reals`, `reals-classical`, `solver` and `native-te
 ## Editors
 
 `antt lsp --stdio` is a language server: diagnostics with each hole's goal, hover, go to definition, formatting and semantic tokens.
+
+## Agents
+
+`antt mcp` is an [MCP](https://modelcontextprotocol.io) server on standard input and output, for an agent whose harness starts no language server. Add it to the harness's MCP configuration:
+
+```json
+{
+  "mcpServers": {
+    "antt": {
+      "command": "npx",
+      "args": ["-y", "@zeroae/antt", "mcp"]
+    }
+  }
+}
+```
+
+It keeps one `antt lsp` process and offers three tools, none of which changes a file:
+
+| Tool | Arguments | Answer |
+|---|---|---|
+| `diagnostics` | `file` | Every diagnostic of the file: each error and warning, and each hole with its goal, as `file:line:column: severity: code: message`. |
+| `hover` | `file`, `line`, and `column` or `name` | What the language server shows there: a name's type, or a hole's goal with its context. |
+| `definition` | `file`, `line`, and `column` or `name` | The file, line and column where the name is defined. |
+
+Lines and columns count as `antt check` prints them: from 1, a column in characters. A position that `antt check` or one of the tools prints can be given back as it is. With `name` in place of `column`, the server finds the name on the line, such as `sum` or the hole `?rest`, and answers for each place it stands there.
+
+Each call answers for the files as they are on disk at that moment. A relative path is taken from the folder that the server was started in. The other commands, such as `antt check` and `antt info`, are not tools: an agent runs them in its shell.
 
 ## Platforms
 

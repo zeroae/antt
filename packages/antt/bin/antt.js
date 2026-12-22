@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The launcher of @zeroae/antt. It runs the antt executable of the platform's package
-// and adds two commands of its own: `antt home` and `antt init`.
+// and adds three commands of its own: `antt home`, `antt init` and `antt mcp` (mcp.js).
 "use strict";
 
 const { spawn } = require("node:child_process");
@@ -35,7 +35,7 @@ const PLACES = { lib: "lib", docs: "docs", native: path.join("lib", "native") };
 
 function home(args) {
   if (args.length === 0) return console.log(HOME);
-  if (args.length === 1 && PLACES[args[0]]) return console.log(path.join(HOME, PLACES[args[0]]));
+  if (args.length === 1 && Object.hasOwn(PLACES, args[0])) return console.log(path.join(HOME, PLACES[args[0]]));
   fail(
     "usage: antt home [lib|docs|native]\n" +
       "Prints the folder of this package, which holds AnTT's lib/ and docs/, or one folder in it.",
@@ -176,6 +176,27 @@ function init(args) {
   );
 }
 
+function mcp(args) {
+  if (args.length > 0) {
+    fail(
+      "usage: antt mcp\n" +
+        "Serves AnTT's language server to MCP clients on standard input and output, as the tools\n" +
+        "diagnostics, hover and definition.",
+    );
+  }
+  const executable = binary();
+  makeLinks(["lsp"]);
+  require("./mcp.js").serve({
+    executable,
+    version: require("../package.json").version,
+    // A file may lie outside the working directory, or in a project that came after the start.
+    link(file) {
+      const dir = projectAbove(path.dirname(file));
+      if (dir) linkProject(dir, new Set());
+    },
+  });
+}
+
 function run(args) {
   const executable = binary();
   makeLinks(args);
@@ -191,7 +212,7 @@ function run(args) {
     } else {
       if (code === 0 && (args.length === 0 || (args.length === 1 && ["help", "--help", "-h"].includes(args[0])))) {
         process.stdout.write(
-          "added by the package @zeroae/antt: antt init [NAME] (start a project on the bundled library) | antt home [lib|docs|native] (where the bundled library and docs are)\n",
+          "added by the package @zeroae/antt: antt init [NAME] (start a project on the bundled library) | antt home [lib|docs|native] (where the bundled library and docs are) | antt mcp (the language server, as tools for MCP clients)\n",
         );
       }
       process.exit(code ?? 1);
@@ -202,4 +223,5 @@ function run(args) {
 const [command, ...rest] = process.argv.slice(2);
 if (command === "home") home(rest);
 else if (command === "init") init(rest);
+else if (command === "mcp") mcp(rest);
 else run(process.argv.slice(2));

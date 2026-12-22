@@ -7,27 +7,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { fileURLToPath } from "node:url";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const DIST = path.join(ROOT, "dist");
-const PLATFORM = `${process.platform}-${process.arch}`;
-const ready = fs.existsSync(path.join(DIST, `antt-${PLATFORM}`, "bin", "antt"));
+import { DIST, PLATFORM, ROOT, install, skip } from "./installed.mjs";
 
 let tmp;
 let globalHome; // @zeroae/antt installed outside any project
 let cache;
-
-// Unpacks dist/<folder>'s tarball as node_modules/@zeroae/<folder> under `prefix`.
-function install(prefix, folder) {
-  const tarball = execFileSync("npm", ["pack", "--silent", "--pack-destination", tmp, path.join(DIST, folder)], {
-    encoding: "utf8",
-  }).trim().split("\n").pop();
-  const to = path.join(prefix, "node_modules", "@zeroae", folder);
-  fs.mkdirSync(to, { recursive: true });
-  execFileSync("tar", ["-xzf", path.join(tmp, tarball), "-C", to, "--strip-components=1"]);
-  return to;
-}
 
 function antt(home, args, options = {}) {
   return spawnSync(process.execPath, [path.join(home, "bin", "antt.js"), ...args], {
@@ -66,13 +50,13 @@ todo : (a b : ℕ) → a ≡ b → a + a ≡ b + b
 todo a b p = rw p ?rest
 `;
 
-describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run npm run assemble with --binary ${PLATFORM}=<antt>` }, () => {
+describe("@zeroae/antt", { skip }, () => {
   before(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "antt-test-"));
     cache = path.join(tmp, "cache");
     const prefix = path.join(tmp, "global");
-    globalHome = install(prefix, "antt");
-    install(prefix, `antt-${PLATFORM}`);
+    globalHome = install(tmp, prefix, "antt");
+    install(tmp, prefix, `antt-${PLATFORM}`);
   });
   after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
@@ -102,6 +86,7 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
     assert.equal(antt(globalHome, ["home", "lib"]).stdout.trim(), path.join(globalHome, "lib"));
     assert.equal(antt(globalHome, ["home", "docs"]).stdout.trim(), path.join(globalHome, "docs"));
     assert.equal(antt(globalHome, ["home", "nowhere"]).status, 2);
+    assert.equal(antt(globalHome, ["home", "constructor"]).status, 2);
   });
 
   test("init starts a project that checks, with the library mounted through a link that git ignores", () => {
@@ -138,8 +123,8 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
 
   test("init mounts by relative path when the package is installed in the project", () => {
     const dir = project("local");
-    const localHome = install(dir, "antt");
-    install(dir, `antt-${PLATFORM}`);
+    const localHome = install(tmp, dir, "antt");
+    install(tmp, dir, `antt-${PLATFORM}`);
     assert.equal(antt(localHome, ["init", "local"], { cwd: dir }).status, 0);
     const file = JSON.parse(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"));
     assert.deepEqual(file.mounts, { std: "node_modules/@zeroae/antt/lib", native: "node_modules/@zeroae/antt/lib/native" });
@@ -221,7 +206,7 @@ describe("@zeroae/antt", { skip: ready ? false : `no dist/antt-${PLATFORM}: run 
 
   test("without the platform's package, the launcher says what to do", () => {
     const dir = project("bare");
-    const alone = install(dir, "antt");
+    const alone = install(tmp, dir, "antt");
     const run = antt(alone, ["--version"]);
     assert.equal(run.status, 2);
     assert.match(run.stderr, new RegExp(`no antt executable for ${PLATFORM}`));
