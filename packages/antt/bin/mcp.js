@@ -97,7 +97,7 @@ function languageServer(executable, ended) {
   const child = spawn(executable, ["lsp", "--stdio"], { stdio: ["pipe", "pipe", "inherit"] });
   const pending = new Map();
   const texts = new Map(); // the text that the server holds of each open document, by URI
-  let version = 0;
+  let documentVersion = 0;
   let ids = 0;
   let buffer = Buffer.alloc(0);
   let gone;
@@ -112,11 +112,11 @@ function languageServer(executable, ended) {
     // Makes `text` the text that the server holds of the document, which is the file's on disk now.
     hold(uri, text) {
       const held = texts.get(uri);
-      version += 1;
+      documentVersion += 1;
       if (held === undefined) {
-        server.notify("textDocument/didOpen", { textDocument: { uri, languageId: "antt", version, text } });
+        server.notify("textDocument/didOpen", { textDocument: { uri, languageId: "antt", version: documentVersion, text } });
       } else if (held !== text) {
-        server.notify("textDocument/didChange", { textDocument: { uri, version }, contentChanges: [{ text }] });
+        server.notify("textDocument/didChange", { textDocument: { uri, version: documentVersion }, contentChanges: [{ text }] });
       } else {
         // Its text is the same, but a file it imports may not be: a save makes the server look.
         server.notify("textDocument/didSave", { textDocument: { uri } });
@@ -371,7 +371,7 @@ function serve({ executable, link, version }) {
     for (const line of lines) receive(line);
   });
   process.stdin.on("end", () => {
-    receive(rest); // a last line that no line feed ended
+    receive(rest); // a last line that no line feed ended; a call in it is stopped with the rest
     stop(() => process.exit(0));
   });
 }
