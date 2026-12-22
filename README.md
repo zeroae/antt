@@ -23,7 +23,7 @@ The package adds three commands:
 
 | Command | What it does |
 |---|---|
-| `antt init [NAME]` | Starts a project in the current folder, with the bundled library mounted as `std` and `native`. In a folder that has a project file, it only sets those two mounts again. |
+| `antt init [NAME]` | Starts a project in the current folder, mounting `std`, `native` and any installed npm AnTT library packages. In a folder that has a project file, it refreshes those mounts and keeps other mounts intact. |
 | `antt home [lib\|docs\|native]` | Prints where the package is, or one folder in it. Start reading at `$(antt home docs)/primer.md`. |
 | `antt mcp` | Serves the language server to MCP clients, as three tools. See [Agents](#agents). |
 
@@ -34,6 +34,69 @@ The link follows whichever version of the package runs. To hold a project to one
 A project made by version 0.0.261219 or older has an absolute path; `antt init` in its folder replaces it.
 
 The bundled library also has `reals`, `reals-classical`, `solver` and `native-text`, each a folder to mount by hand, such as `"reals": ".antt/lib/reals"`. Upstream's port of Mathlib (359 MB) is not included.
+
+## Libraries (`antt` npm packages)
+
+Third-party AnTT libraries such as [`@zeroae/antt-distributed`](https://www.npmjs.com/package/@zeroae/antt-distributed) can be installed through npm. `antt init` finds them and mounts them in `antt-project.json`; `antt check`, `antt lsp` and `antt mcp` make the links that those mounts need.
+
+### Using with `npm` and `npx`
+
+Three workflows are supported:
+
+1. **Project-pinned (recommended for repos and CI):**
+   ```sh
+   npm install --save-dev @zeroae/antt @zeroae/antt-distributed
+   npx antt init
+   npx antt check src
+   ```
+   Because both packages live inside the project's `node_modules/`, `npx antt init` mounts them by relative path (`node_modules/@zeroae/antt/lib` and `node_modules/@zeroae/antt-distributed`) with no `.antt/` links and no writes inside `node_modules/`.
+
+2. **Ephemeral `npx` (no local `node_modules/`):**
+   ```sh
+   npx -p @zeroae/antt -p @zeroae/antt-distributed antt init
+   npx -p @zeroae/antt -p @zeroae/antt-distributed antt check src
+   ```
+   `npx -p` installs both packages into the same ephemeral `node_modules/` cache. The launcher discovers `@zeroae/antt-distributed` beside `@zeroae/antt`, writes `"distributed": ".antt/pkg/distributed"` in `antt-project.json`, and maintains the gitignored `.antt/pkg/distributed` symlink automatically.
+
+3. **Global or monorepo parent install:**
+   ```sh
+   npm install -g @zeroae/antt @zeroae/antt-distributed
+   antt init
+   antt check src
+   ```
+   Packages installed globally or in an enclosing workspace's `node_modules/` are mounted as `.antt/pkg/<name>` and linked on every `antt` command. Nearest `node_modules/` wins over parent and global installs.
+
+In an existing project, running `antt init` after installing a new library adds its mount without touching custom mounts (such as `"other": "../other"`). The mount of a package that you uninstall stays until you delete it.
+
+### Publishing an AnTT library package
+
+An npm package is discovered by `@zeroae/antt` when its `package.json` has an `"antt"` manifest. Declare `@zeroae/antt` in `"peerDependencies"` too, so that npm installs the library which the package mounts:
+
+```json
+{
+  "name": "@zeroae/antt-distributed",
+  "peerDependencies": {
+    "@zeroae/antt": ">=0.0.261222"
+  },
+  "antt": {
+    "format": 1,
+    "libraries": {
+      "distributed": "."
+    }
+  }
+}
+```
+
+- `antt.libraries` maps each library name to its folder relative to the package root (containing `antt-project.json` and `src/`). Multi-library packages can list several entries.
+- Inside the published package's `antt-project.json`, mount `std`/`native`/`solver` via the sibling peer dependency (`"std": "../antt/lib"` for scoped `@zeroae/*` packages, `"../@zeroae/antt/lib"` for unscoped packages, `"../../@zeroae/antt/lib"` for packages of another scope). That keeps `node_modules/` strictly read-only across npm, yarn, bun and pnpm.
+- AnTT refuses two different `std` folders in one check. When something that a project mounts brings its own path to `@zeroae/antt/lib`, the launcher points `.antt/lib` at that same folder, in the project and in all that it mounts. Two projects that mount a third one but need different copies can be checked one at a time, not in one `antt lsp`.
+- `antt init` leaves a package out, and says why, when mounting it would make every check fail: it mounts the project itself, it needs another copy of `@zeroae/antt` than what the project mounts already, or it mounts a path under `.antt/`, which the launcher does not make inside `node_modules/`.
+
+### Editors and MCP with npm libraries
+
+- **`antt lsp --stdio`** links `.antt/lib` and `.antt/pkg/<name>` for every project below the workspace when it starts. If you install a new npm library while the editor is open, restart the language server (or run `antt init` / `antt check`).
+- **`antt mcp`** links `.antt/lib` and `.antt/pkg/<name>` dynamically on every tool call (`diagnostics`, `hover`, `definition`), including for projects or worktrees created after the server started.
+- A fixed MCP config (`npx -y @zeroae/antt mcp`) links the libraries installed in the project's (or monorepo root's) `node_modules/`, with no per-repo MCP config changes. If a project has no local `node_modules/` and relies on ephemeral `npx -p`, pass the same `-p` packages in the MCP args (`["-y", "-p", "@zeroae/antt", "-p", "@zeroae/antt-distributed", "antt", "mcp"]`).
 
 ## Editors
 

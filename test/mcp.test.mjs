@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { PLATFORM, install, skip } from "./installed.mjs";
+import { PLATFORM, install, installLibrary, skip } from "./installed.mjs";
 
 let tmp;
 let home; // @zeroae/antt installed outside any project
@@ -373,5 +373,71 @@ describe("antt mcp", { skip, timeout: 120_000 }, () => {
     assert.equal(none.status, 2);
     assert.match(none.stderr, new RegExp(`no antt executable for ${PLATFORM}`));
     assert.equal(none.stdout, "");
+  });
+
+  test("mcp dynamically links .antt/pkg/ libraries and answers diagnostics, hover and definition into read-only node_modules", async (t) => {
+    const top = fs.mkdtempSync(path.join(tmp, "mcp-pkg-"));
+    install(tmp, top, "antt");
+    install(tmp, top, `antt-${PLATFORM}`);
+    const extraDir = installLibrary(top, "extra", { t });
+
+    // Start external (npx-like) `home` MCP server BEFORE the project exists, then create the project
+    // mounting `.antt/pkg/extra` and query diagnostics, hover and definition on it.
+    const mcp = client(t, top);
+    await mcp.started;
+
+    const proj = path.join(top, "proofs");
+    fs.mkdirSync(path.join(proj, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(proj, "antt-project.json"),
+      JSON.stringify({ name: "proofs", mounts: { ...LINKED, extra: ".antt/pkg/extra" }, "native-extensions": ["nat"] }),
+    );
+    fs.writeFileSync(
+      path.join(proj, "src", "Lib.antt"),
+      "from extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n",
+    );
+
+    const diag = await mcp.answer("diagnostics", { file: "proofs/src/Lib.antt" });
+    assert.doesNotMatch(diag, /: (?:error|warning): /);
+    assert.equal(fs.readlinkSync(path.join(proj, ".antt", "pkg", "extra")), extraDir);
+    assert.equal(fs.readlinkSync(path.join(proj, ".antt", "lib")), path.join(top, "node_modules", "@zeroae", "antt", "lib"));
+
+    const hov = await mcp.answer("hover", { file: "proofs/src/Lib.antt", line: 5, name: "extra_id" });
+    assert.match(hov, /\(A : Type 0\) → A ≡ A/);
+
+    const def = await mcp.answer("definition", { file: "proofs/src/Lib.antt", line: 5, name: "extra_id" });
+    const site = /^proofs\/src\/Lib\.antt:5:6: defined at ([^:]+):(\d+):(\d+)$/.exec(def);
+    assert.ok(site, def);
+    assert.equal(fs.realpathSync(path.join(top, site[1])), fs.realpathSync(path.join(extraDir, "src", "Lib.antt")));
+
+    // Hovering at the definition site inside read-only node_modules also works with zero writes.
+    const depHov = await mcp.answer("hover", { file: site[1], line: Number(site[2]), column: Number(site[3]) });
+    assert.match(depHov, /\(A : Type 0\) → A ≡ A/);
+  });
+
+  test("projects that share one but need different libraries are each answered with their own", async (t) => {
+    const top = fs.mkdtempSync(path.join(tmp, "mcp-shared-"));
+    const write = (name, mounts, text) => {
+      fs.mkdirSync(path.join(top, name, "src"), { recursive: true });
+      fs.writeFileSync(path.join(top, name, "antt-project.json"), JSON.stringify({ name: path.basename(name), mounts, "native-extensions": ["nat"] }));
+      fs.writeFileSync(path.join(top, name, "src", "Lib.antt"), text);
+    };
+    // The server finds what lies deeper later: `one` and `two`, what each mounts, then `z`, which ties them together.
+    write("libs/deep/z", { ...LINKED, base_one: "../../base_one", base_two: "../../base_two" }, "");
+    for (const app of ["one", "two"]) write(`libs/base_${app}`, LINKED, "from std.Path use refl, ◌≡◌\n\npub same : (A : Type 0) → A ≡ A\nsame A = refl\n");
+    for (const app of ["one", "two"]) {
+      install(tmp, path.join(top, app), "antt");
+      installLibrary(path.join(top, app), "extra");
+      write(
+        app,
+        { ...LINKED, [`base_${app}`]: `../libs/base_${app}`, extra: "node_modules/@zeroae/antt-extra" },
+        `from base_${app} use same\nfrom extra use extra_id\nfrom std.Path use ◌≡◌\n\npub ok : (A : Type 0) → A ≡ A\nok = extra_id\n\npub ok2 : (A : Type 0) → A ≡ A\nok2 = same\n`,
+      );
+    }
+    const mcp = client(t, top);
+    await mcp.started;
+    for (const app of ["one", "two", "one"]) {
+      assert.doesNotMatch(await mcp.answer("diagnostics", { file: `${app}/src/Lib.antt` }), /: (?:error|warning): /, app);
+    }
   });
 });
