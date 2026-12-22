@@ -72,8 +72,9 @@ Each call answers for the files as they are on disk at that moment. A relative p
 |---|---|
 | Linux x86-64 (glibc 2.35 or newer) | `@zeroae/antt-linux-x64` |
 | Linux arm64 (glibc 2.35 or newer) | `@zeroae/antt-linux-arm64` |
+| macOS arm64 (built on macOS 15) | `@zeroae/antt-darwin-arm64` |
 
-Upstream tested AnTT on x86-64 Linux only. On another platform, build `antt` from upstream and set `ANTT_BINARY` to the executable: the launcher, the library and the docs work the same.
+Upstream tested AnTT on x86-64 Linux only. On macOS, `antt` keeps no cache, so each run elaborates the library again, and `--process-memory` is not available. Windows has no build: upstream is written for Unix, and under WSL the Linux package works. On another platform, build `antt` from upstream and set `ANTT_BINARY` to the executable: the launcher, the library and the docs work the same.
 
 ## How it is built
 
