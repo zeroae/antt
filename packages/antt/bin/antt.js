@@ -352,6 +352,9 @@ function init(args) {
     } catch (error) {
       fail(`antt-project.json is not JSON, so it is left as it is: ${error.message}`);
     }
+    if (!project || typeof project !== "object" || Array.isArray(project)) {
+      fail("antt-project.json is no JSON object, so it is left as it is");
+    }
     if (args[0] && args[0] !== project.name) {
       fail(`antt-project.json already names the library ${JSON.stringify(project.name)}; run \`antt init\` without a name`);
     }

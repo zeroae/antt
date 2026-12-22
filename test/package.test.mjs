@@ -505,4 +505,15 @@ describe("@zeroae/antt", { skip }, () => {
     assert.equal(antt(globalHome, ["check", "src"], { cwd: dir }).status, 0);
     assert.ok(!fs.existsSync(path.join(dir, ".antt", ".gitignore")));
   });
+
+  test("init leaves a project file that is no JSON object as it is", () => {
+    for (const text of ["null", "[]"]) {
+      const dir = project("no-object");
+      fs.writeFileSync(path.join(dir, "antt-project.json"), text);
+      const made = antt(globalHome, ["init"], { cwd: dir });
+      assert.equal(made.status, 2);
+      assert.match(made.stderr, /is no JSON object/);
+      assert.equal(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"), text);
+    }
+  });
 });
