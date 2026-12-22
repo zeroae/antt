@@ -86,6 +86,7 @@ describe("@zeroae/antt", { skip }, () => {
     assert.equal(antt(globalHome, ["home", "lib"]).stdout.trim(), path.join(globalHome, "lib"));
     assert.equal(antt(globalHome, ["home", "docs"]).stdout.trim(), path.join(globalHome, "docs"));
     assert.equal(antt(globalHome, ["home", "nowhere"]).status, 2);
+    assert.equal(antt(globalHome, ["home", "constructor"]).status, 2);
   });
 
   test("init starts a project that checks, with the library mounted through a link that git ignores", () => {

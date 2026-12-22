@@ -35,7 +35,7 @@ const PLACES = { lib: "lib", docs: "docs", native: path.join("lib", "native") };
 
 function home(args) {
   if (args.length === 0) return console.log(HOME);
-  if (args.length === 1 && PLACES[args[0]]) return console.log(path.join(HOME, PLACES[args[0]]));
+  if (args.length === 1 && Object.hasOwn(PLACES, args[0])) return console.log(path.join(HOME, PLACES[args[0]]));
   fail(
     "usage: antt home [lib|docs|native]\n" +
       "Prints the folder of this package, which holds AnTT's lib/ and docs/, or one folder in it.",
