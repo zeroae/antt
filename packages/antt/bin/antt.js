@@ -126,6 +126,7 @@ function discoverPackages(projectDir) {
 }
 
 const isRealFolder = (file) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false })?.isDirectory());
+const isLink = (file) => Boolean(fs.lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink());
 
 // Makes `folder` with a .gitignore for all it holds. False if something else is in its place.
 function ensureIgnoredFolder(folder) {
@@ -152,7 +153,7 @@ function replaceSymlink(link, target) {
 function makeLink(projectDir, link, target) {
   const file = path.join(projectDir, link);
   try {
-    if (isRealFolder(file) || fs.lstatSync(path.join(projectDir, ".antt"), { throwIfNoEntry: false })?.isSymbolicLink()) return;
+    if (isRealFolder(file) || isLink(path.join(projectDir, ".antt"))) return;
     // A library that someone keeps at .antt/lib is theirs to commit, so only .antt/pkg is ignored then.
     const ignored = isRealFolder(path.join(projectDir, LINK)) ? PKG_LINK : ".antt";
     if (!ensureIgnoredFolder(path.join(projectDir, ignored))) return;
@@ -173,17 +174,27 @@ function realPath(file) {
 
 const inNodeModules = (dir) => dir.split(path.sep).includes("node_modules");
 
+// The link of ours that the path `folder` leads through, such as "/app/.antt/lib/reals": the project it
+// belongs to, and what is below it. Undefined where makeLink would leave alone what someone put there.
+function launcherLink(folder) {
+  const [, owner, link, name, below = ""] = /^(.*)\/(\.antt\/(?:lib|pkg\/([^/]+)))(?:\/(.*))?$/.exec(folder) || [];
+  if (!link || !fs.existsSync(path.join(owner, PROJECT_FILE))) return undefined;
+  if (isLink(path.join(owner, ".antt")) || isRealFolder(path.join(owner, link))) return undefined;
+  return { owner: realPath(owner), link, name, below };
+}
+
 // Reads projects and what they mount, and writes nothing. A folder is known by its real path, as
 // antt knows it, so one that is reached by two ways, or through a cycle, is read once.
 class MountGraph {
   #projects = new Map();
   #packages = new Map();
 
-  // What the project file in `dir` asks for: whether it mounts the link .antt/lib, the packages it
-  // mounts under .antt/pkg (undefined: not installed), and the folders of the other projects that it mounts.
+  // What is known of the project in `dir`: whether .antt/lib is mounted, the packages mounted under
+  // .antt/pkg (undefined: not installed), the folders of the projects that it mounts, and those of
+  // the projects whose links its mounts lead through, as in "../other/.antt/lib".
   #project(dir) {
     if (this.#projects.has(dir)) return this.#projects.get(dir);
-    const project = { dir, isStd: false, linksLib: false, packages: new Map(), mounted: [] };
+    const project = { dir, isStd: false, linksLib: false, packages: new Map(), mounted: [], borrowedFrom: [] };
     this.#projects.set(dir, project);
     let json;
     try {
@@ -197,23 +208,22 @@ class MountGraph {
     return project;
   }
 
-  // A path may lead through a link of another project too, as in "../other/.antt/lib". It then counts as
-  // that link, since where the link leads now, if it is there at all, is from an earlier command.
+  // Where one of our links leads now, if it is there at all, is from an earlier command and tells nothing.
   #addMount(project, mount) {
     let folder = path.resolve(project.dir, mount);
-    const [, owner, link, name, below] = /^(.*?)\/(\.antt\/(?:lib|pkg\/([^/]+)))(?:\/(.*))?$/.exec(folder) || [];
-    const ownerDir = link && !isRealFolder(path.join(owner, link)) && realPath(owner);
-    if (ownerDir) {
-      const linking = this.#project(ownerDir);
-      if (linking !== project) project.mounted.push(ownerDir);
+    const ours = launcherLink(folder);
+    if (ours) {
+      const { owner, link, name, below } = ours;
+      const linking = this.#project(owner);
+      if (linking !== project) project.borrowedFrom.push(owner);
       if (link === LINK) {
         linking.linksLib = true;
         return;
       }
-      if (!this.#packages.has(ownerDir)) this.#packages.set(ownerDir, discoverPackages(ownerDir));
-      const target = this.#packages.get(ownerDir).get(name);
+      if (!this.#packages.has(owner)) this.#packages.set(owner, discoverPackages(owner));
+      const target = this.#packages.get(owner).get(name);
       linking.packages.set(name, target);
-      if (target) folder = path.join(target, below || "");
+      if (target) folder = path.join(target, below);
     }
     const real = realPath(folder);
     if (real) project.mounted.push(real);
@@ -222,8 +232,22 @@ class MountGraph {
   // The project in `dir` and all that it reaches through mounts, nearest first.
   reach(dir) {
     const start = realPath(dir);
-    const seen = new Set(start ? [start] : []);
-    for (const at of seen) for (const next of this.#project(at).mounted) seen.add(next);
+    return this.#reachAll(start ? [start] : []);
+  }
+
+  // What the project in `dir` would reach through `mounts` alone.
+  reachThrough(dir, mounts) {
+    const project = { dir, mounted: [], borrowedFrom: [] };
+    for (const mount of mounts) this.#addMount(project, mount);
+    return this.#reachAll([...project.mounted, ...project.borrowedFrom]);
+  }
+
+  #reachAll(dirs) {
+    const seen = new Set(dirs);
+    for (const at of seen) {
+      const { mounted, borrowedFrom } = this.#project(at);
+      for (const next of [...mounted, ...borrowedFrom]) seen.add(next);
+    }
     return [...seen].map((at) => this.#project(at));
   }
 }
@@ -245,8 +269,10 @@ function linkProjects(dirs) {
     const reached = new Set(graph.reach(dir));
     const shares = (group) => [...group].some((project) => project.linksLib && reached.has(project));
     const joined = groups.filter(shares);
-    groups = groups.filter((group) => !joined.includes(group));
-    groups.push(new Set([...joined, reached].flatMap((group) => [...group])));
+    const merged = new Set([...joined, reached].flatMap((group) => [...group]));
+    // It takes the place of the earliest, so that an earlier project stays ahead of a later one.
+    if (joined.length === 0) groups.push(merged);
+    else groups = groups.flatMap((group) => (group === joined[0] ? [merged] : joined.includes(group) ? [] : [group]));
   }
   for (const group of groups) {
     const library = mountedStds([...group])[0] || path.join(HOME, "lib");
@@ -292,8 +318,9 @@ function projectsBelow(top) {
 // Makes the links that a command will need: for the project of the current folder and of each
 // path it names. A language server is told its files later, so it gets every project below it.
 function makeLinks(args) {
-  // The path that is checked comes last on the command line, and its project has the first say.
-  const starts = [...args.filter((arg) => !arg.startsWith("-")).map((arg) => path.resolve(arg)).reverse(), process.cwd()];
+  // The path that a command is about has the first say. The command's own name may be a folder here too.
+  const paths = [...args.slice(1), ...args.slice(0, 1)].map((arg) => path.resolve(arg)).filter((file) => fs.existsSync(file));
+  const starts = [...paths, process.cwd()];
   const projects = starts.map(projectAbove).filter(Boolean);
   if (args[0] === "lsp") projects.push(...projectsBelow(process.cwd()));
   linkProjects(projects);
@@ -304,7 +331,8 @@ function makeLinks(args) {
 // names an installed package that is gone. Any other path is someone's own choice.
 function mayMountPackage(dir, mounts, name) {
   const mount = mounts[name];
-  if (mount === undefined || mount === `${PKG_LINK}/${name}`) return true;
+  if (mount === undefined) return true;
+  if (mount === `${PKG_LINK}/${name}`) return !isRealFolder(path.join(dir, mount));
   return typeof mount === "string" && mount.startsWith("node_modules/") && !fs.existsSync(path.join(dir, mount, PROJECT_FILE));
 }
 
@@ -312,18 +340,17 @@ function mayMountPackage(dir, mounts, name) {
 // the installed packages' libraries. A package that would make every check fail is left out, with a word why.
 function initMounts(dir, name, current) {
   const graph = new MountGraph();
-  const library = libraryPath(dir);
+  const { std: _std, native: _native, ...others } = current;
+  const isOwnLink = (mount) => launcherLink(path.resolve(dir, mount))?.owner === dir;
+  const custom = Object.values(others).filter((mount) => typeof mount === "string" && !isOwnLink(mount));
+  const customStd = mountedStds(graph.reachThrough(dir, custom))[0];
+  // The project's own mounts have the first say, by the link if they need another copy than the one
+  // that runs from inside the project. Then comes that copy, or one kept at .antt/lib, then the packages.
+  const home = path.join(HOME, "lib");
+  const library = customStd && customStd !== home ? LINK : libraryPath(dir);
   const mounts = { ...current, std: library, native: `${library}/native` };
-  // The `std` that packages have to agree with: a copy that is installed in the project or kept at
-  // .antt/lib, else that of the project's own mounts, else that of the nearest package.
-  let std;
-  if (library !== LINK) std = path.join(HOME, "lib");
-  else if (isRealFolder(path.join(dir, LINK))) std = realPath(path.join(dir, LINK));
-  else {
-    const { std: _std, native: _native, ...others } = current;
-    const custom = Object.values(others).filter((mount) => typeof mount === "string" && !mount.startsWith(".antt/"));
-    std = mountedStds(custom.flatMap((mount) => graph.reach(path.resolve(dir, mount))))[0];
-  }
+  let std = library === LINK ? customStd : home;
+  if (library === LINK && isRealFolder(path.join(dir, LINK))) std = realPath(path.join(dir, LINK));
   for (const [libName, target] of discoverPackages(dir)) {
     if (libName === name || realPath(target) === dir || !mayMountPackage(dir, current, libName)) continue;
     const reached = graph.reach(target);
@@ -331,7 +358,7 @@ function initMounts(dir, name, current) {
     const wanted = std || stds[0];
     const other = stds.find((found) => found !== wanted);
     let problem;
-    if (reached.some((project) => project.dir === dir)) problem = "it mounts this project";
+    if (reached.some((project) => project.mounted.includes(dir))) problem = "it mounts this project";
     else if (reached.some((project) => needsLinks(project) && inNodeModules(project.dir))) {
       problem = "it mounts a path under .antt/, which an installed package can't have";
     } else if (other) problem = `it needs the library at ${other}, and another at ${wanted} is in use`;
@@ -369,8 +396,8 @@ function init(args) {
     if (args[0] && args[0] !== project.name) {
       fail(`antt-project.json already names the library ${JSON.stringify(project.name)}; run \`antt init\` without a name`);
     }
-    const current = project.mounts ?? {};
-    if (typeof current !== "object" || Array.isArray(current)) {
+    const current = project.mounts === undefined ? {} : project.mounts;
+    if (!current || typeof current !== "object" || Array.isArray(current)) {
       fail("the mounts in antt-project.json are no JSON object, so it is left as it is");
     }
     const nextMounts = initMounts(dir, project.name, current);

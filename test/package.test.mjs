@@ -526,7 +526,6 @@ describe("@zeroae/antt", { skip }, () => {
     assert.deepEqual(mountsOf(pinned), { std: "node_modules/@zeroae/antt/lib", native: "node_modules/@zeroae/antt/lib/native" });
 
     const kept = path.join(mono, "kept");
-    write(kept, "kept", LINKED);
     fs.cpSync(path.join(globalHome, "lib"), path.join(kept, ".antt", "lib"), { recursive: true });
     installLibrary(kept, "plain", { mounts: {} });
     write(kept, "kept", { ...LINKED, extra: ".antt/pkg/extra" });
@@ -534,7 +533,7 @@ describe("@zeroae/antt", { skip }, () => {
     assert.deepEqual(mountsOf(kept), { ...LINKED, plain: "node_modules/@zeroae/antt-plain" });
     // Links beside the kept library are ignored, and the library is not.
     write(kept, "kept", { ...LINKED, extra: ".antt/pkg/extra" });
-    antt(globalHome, ["check", "src"], { cwd: kept });
+    assert.match(antt(globalHome, ["check", "src"], { cwd: kept }).stderr, /names its library "std" too/);
     assert.ok(fs.existsSync(path.join(kept, ".antt", "pkg", ".gitignore")));
     assert.ok(!fs.existsSync(path.join(kept, ".antt", ".gitignore")));
   });
@@ -551,7 +550,7 @@ describe("@zeroae/antt", { skip }, () => {
   });
 
   test("init leaves a project file that is no JSON object as it is", () => {
-    for (const text of ["null", "[]", '{"name":"a","mounts":"b"}']) {
+    for (const text of ["null", "[]", '{"name":"a","mounts":"b"}', '{"name":"a","mounts":null}']) {
       const dir = project("no-object");
       fs.writeFileSync(path.join(dir, "antt-project.json"), text);
       const made = antt(globalHome, ["init"], { cwd: dir });
@@ -559,5 +558,64 @@ describe("@zeroae/antt", { skip }, () => {
       assert.match(made.stderr, /no JSON object/);
       assert.equal(fs.readFileSync(path.join(dir, "antt-project.json"), "utf8"), text);
     }
+  });
+
+  const passes = (home, args, cwd) => {
+    const result = antt(home, args, { cwd });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  };
+
+  // Two installs with no common one: `a` and `b` each mount a project of their own, and `z` mounts both.
+  function twoInstalls() {
+    const top = project("installs");
+    const homes = ["a", "b"].map((name) => {
+      const dir = path.join(top, name);
+      install(tmp, dir, `antt-${PLATFORM}`);
+      return install(tmp, dir, "antt");
+    });
+    for (const [name, base] of [["a", "y"], ["b", "x"]]) {
+      write(path.join(top, base), base, LINKED);
+      installLibrary(path.join(top, name), "extra");
+      write(path.join(top, name), name, { ...LINKED, [base]: `../${base}`, extra: "node_modules/@zeroae/antt-extra" });
+    }
+    write(path.join(top, "z"), "z", { ...LINKED, x: "../x", y: "../y" });
+    return { top, homes };
+  }
+
+  test("the project that a command is about has the first say on the library of what it shares", () => {
+    const { top } = twoInstalls();
+    // A folder of projects: `z` ties the graphs of `a` and `b` together, and `a` was found first.
+    antt(globalHome, ["lsp", "--stdio"], { cwd: top });
+    assert.equal(fs.readlinkSync(linkOf(path.join(top, "a"))), stdIn(path.join(top, "a")));
+    write(path.join(top, "b"), "b", { ...LINKED, y: "../y", extra: "node_modules/@zeroae/antt-extra" });
+    passes(globalHome, ["check", "../a/src", "-j", "1"], path.join(top, "b"));
+    passes(globalHome, ["type", "../b/src/Lib.antt", "same"], path.join(top, "a"));
+  });
+
+  test("init keeps to the library that the project's own mounts bring", () => {
+    const { top, homes } = twoInstalls();
+    const app = path.join(top, "a");
+    write(path.join(top, "b"), "b", { std: "node_modules/@zeroae/antt/lib" });
+    write(app, "a", { ...LINKED, b: "../b" });
+    assert.match(antt(homes[0], ["init"], { cwd: app }).stderr, /left out extra/);
+    assert.deepEqual(mountsOf(app), { ...LINKED, b: "../b" });
+    passes(homes[0], ["check", "src"], app);
+  });
+
+  test("init keeps a library in a real folder under .antt/pkg, and a project that borrows this one's link", (t) => {
+    const mono = project("own-folder");
+    install(tmp, mono, "antt");
+    installLibrary(mono, "extra", { t });
+    const app = path.join(mono, "app");
+    const vendored = path.join(app, ".antt", "pkg", "extra");
+    write(vendored, "extra", LINKED);
+    fs.cpSync(path.join(globalHome, "lib"), path.join(app, "std"), { recursive: true });
+    write(path.join(mono, "base"), "base", { std: "../app/.antt/lib" });
+    const mounts = { ...LINKED, extra: ".antt/pkg/extra", base: "../base", reals: "std/reals" };
+    write(app, "app", mounts);
+    antt(globalHome, ["init"], { cwd: app });
+    assert.deepEqual(mountsOf(app), mounts);
+    passes(globalHome, ["check", "src"], app);
+    assert.equal(fs.readlinkSync(linkOf(vendored)), path.join(app, "std"));
   });
 });

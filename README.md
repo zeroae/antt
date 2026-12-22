@@ -90,7 +90,7 @@ An npm package is discovered by `@zeroae/antt` when its `package.json` has an `"
 - `antt.libraries` maps each library name to its folder relative to the package root (containing `antt-project.json` and `src/`). Multi-library packages can list several entries.
 - Inside the published package's `antt-project.json`, mount `std`/`native`/`solver` via the sibling peer dependency (`"std": "../antt/lib"` for scoped `@zeroae/*` packages, `"../@zeroae/antt/lib"` for unscoped packages, `"../../@zeroae/antt/lib"` for packages of another scope). That keeps `node_modules/` strictly read-only across npm, yarn, bun and pnpm.
 - AnTT refuses two different `std` folders in one check. When something that a project mounts brings its own path to `@zeroae/antt/lib`, the launcher points `.antt/lib` at that same folder, in the project and in all that it mounts. Two projects that mount a third one but need different copies can be checked one at a time, not in one `antt lsp`.
-- `antt init` leaves a package out, and says why, when mounting it would make every check fail: it mounts the project itself, it needs another copy of `@zeroae/antt` than the one installed in the project or the one that nearer packages need, or it mounts a path under `.antt/`, which the launcher does not make inside `node_modules/`.
+- `antt init` leaves a package out, and says why, when mounting it would make every check fail: it mounts the project itself, it needs another copy of `@zeroae/antt` than what the project mounts already, or it mounts a path under `.antt/`, which the launcher does not make inside `node_modules/`.
 
 ### Editors and MCP with npm libraries
 
