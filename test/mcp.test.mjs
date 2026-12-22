@@ -275,6 +275,32 @@ describe("antt mcp", { skip, timeout: 120_000 }, () => {
     assert.equal(JSON.parse(mcp.lines.find((line) => line.includes("-32700"))).id, null);
   });
 
+  test("a name may be qualified, and lines are counted as antt counts them", async (t) => {
+    const top = workspace();
+    const mcp = client(t, top);
+    const file = "proofs/src/Qualified.antt";
+    fs.appendFileSync(path.join(top, "proofs", "src", "Lib.antt"), "pub mod Qualified\n");
+    // antt ends a line at a line feed alone, so the carriage return leaves the hole on line 5.
+    fs.writeFileSync(path.join(top, file), "from Prim.Native.Nat use ℕ\n\n-- a\rb\nn : Prim.Native.Nat.ℕ\nn = ?x\n");
+    assert.match(await mcp.answer("diagnostics", { file }), /^proofs\/src\/Qualified\.antt:5:5: information: Goal: ⊢ ℕ$/m);
+    assert.match(await mcp.answer("hover", { file, line: 5, name: "?x" }), /^proofs\/src\/Qualified\.antt:5:5-5:7\n/);
+    const qualified = await mcp.answer("hover", { file, line: 4, name: "Prim.Native.Nat.ℕ" });
+    assert.equal(qualified, await mcp.answer("hover", { file, line: 4, column: 21 }));
+    assert.match(qualified, /^proofs\/src\/Qualified\.antt:4:5-4:22\n```antt\n\(Prim\.Native\.Nat\) ℕ : Type 0\n/);
+    assert.ok((await mcp.call("hover", { file, line: 4, name: "Native.Na" })).failed, "part of a name is no name");
+  });
+
+  test("a request that is no request is refused, and a last line with no line feed is answered", async (t) => {
+    const mcp = client(t, workspace());
+    await mcp.started;
+    mcp.server.stdin.write('{"jsonrpc":"2.0","id":41,"method":5}\n');
+    mcp.server.stdin.end('{"jsonrpc":"2.0","id":42,"method":"ping"}');
+    assert.deepEqual(await mcp.exited, { code: 0, signal: null });
+    const answers = mcp.lines.map((line) => JSON.parse(line));
+    assert.equal(answers.find((answer) => answer.id === 41).error.code, -32600);
+    assert.deepEqual(answers.find((answer) => answer.id === 42).result, {});
+  });
+
   // The `antt lsp` processes that the server started and that still run.
   const children = (mcp) => spawnSync("pgrep", ["-P", String(mcp.server.pid)], { encoding: "utf8" }).stdout.trim().split("\n").filter(Boolean).map(Number);
   const runs = (pid) => {

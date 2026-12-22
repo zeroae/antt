@@ -59,10 +59,26 @@ const TOOLS = [
 
 const SEVERITIES = { 1: "error", 2: "warning", 3: "information", 4: "hint" };
 
-// A name is a run of the characters that AnTT's names are made of (its docs/surface-syntax.md, §2.1).
-const NAMES = /[^\s(){}⦃⦄.;,@"«»]+/gu;
+// What ends a name in AnTT's text (its docs/surface-syntax.md, §2.1). A dot joins the parts of a
+// qualified name, such as `std.List.List`.
+const ENDS_A_NAME = /[\s(){}⦃⦄.;,@"«»]/;
 
-const linesOf = (text) => text.split(/\r\n|\r|\n/);
+// Where `name` stands on a line as a whole name, or as whole parts of a qualified one, as offsets
+// in UTF-16 code units.
+function occurrences(line, name) {
+  const found = [];
+  for (let at = line.indexOf(name); at >= 0; at = line.indexOf(name, at + 1)) {
+    const before = line[at - 1];
+    const after = line[at + name.length];
+    if ((before === undefined || ENDS_A_NAME.test(before)) && (after === undefined || ENDS_A_NAME.test(after))) {
+      found.push(at);
+    }
+  }
+  return found;
+}
+
+// antt ends a line at a line feed alone.
+const linesOf = (text) => text.split("\n");
 // Between a column in characters, from 1, and an offset in UTF-16 code units, from 0.
 const unitsBefore = (line, column) => Array.from(line).slice(0, column - 1).join("").length;
 const columnAt = (line, units) => Array.from(line.slice(0, units)).length + 1;
@@ -80,6 +96,8 @@ function fileOf(uri) {
 function languageServer(executable, ended) {
   const child = spawn(executable, ["lsp", "--stdio"], { stdio: ["pipe", "pipe", "inherit"] });
   const pending = new Map();
+  const texts = new Map(); // the text that the server holds of each open document, by URI
+  let version = 0;
   let ids = 0;
   let buffer = Buffer.alloc(0);
   let gone;
@@ -89,10 +107,22 @@ function languageServer(executable, ended) {
   };
   const server = {
     child,
-    texts: new Map(), // the text that the server holds of each open document, by URI
-    diagnostics: new Map(), // the diagnostics it last published for each file
-    versions: 1,
+    diagnostics: new Map(), // the diagnostics it last published for each file, by path
     notify: (method, params) => send({ method, params }),
+    // Makes `text` the text that the server holds of the document, which is the file's on disk now.
+    hold(uri, text) {
+      const held = texts.get(uri);
+      version += 1;
+      if (held === undefined) {
+        server.notify("textDocument/didOpen", { textDocument: { uri, languageId: "antt", version, text } });
+      } else if (held !== text) {
+        server.notify("textDocument/didChange", { textDocument: { uri, version }, contentChanges: [{ text }] });
+      } else {
+        // Its text is the same, but a file it imports may not be: a save makes the server look.
+        server.notify("textDocument/didSave", { textDocument: { uri } });
+      }
+      texts.set(uri, text);
+    },
     request(method, params) {
       if (gone) return Promise.reject(gone);
       ids += 1;
@@ -158,7 +188,7 @@ function serve({ executable, link, version }) {
   };
 
   // Gives the language server the file as it is on disk now, and answers with the document.
-  async function opened(args) {
+  async function documentOf(args) {
     if (typeof args.file !== "string" || args.file === "") throw new Error("`file` has to be the path of a file");
     const file = path.resolve(args.file);
     let text;
@@ -171,19 +201,7 @@ function serve({ executable, link, version }) {
     const server = running();
     await server.ready;
     const uri = pathToFileURL(file).href;
-    const held = server.texts.get(uri);
-    if (held === undefined) {
-      server.notify("textDocument/didOpen", { textDocument: { uri, languageId: "antt", version: server.versions++, text } });
-    } else if (held !== text) {
-      server.notify("textDocument/didChange", {
-        textDocument: { uri, version: server.versions++ },
-        contentChanges: [{ text }],
-      });
-    } else {
-      // Its text is the same, but a file it imports may not be: a save makes the server look.
-      server.notify("textDocument/didSave", { textDocument: { uri } });
-    }
-    server.texts.set(uri, text);
+    server.hold(uri, text);
     return { server, uri, file, lines: linesOf(text) };
   }
 
@@ -202,13 +220,17 @@ function serve({ executable, link, version }) {
       return [{ line: line - 1, character: unitsBefore(text, column) }];
     }
     if (typeof name !== "string" || name === "") throw new Error("`name` has to be a name written on the line");
-    const found = Array.from(text.matchAll(NAMES)).filter((match) => match[0] === name);
+    const found = occurrences(text, name);
     if (found.length === 0) throw new Error(`no \`${name}\` on line ${line} of ${label}, which reads: ${text}`);
-    return found.map((match) => ({ line: line - 1, character: match.index }));
+    return found.map((character) => ({ line: line - 1, character }));
   }
 
   // A position of the language server, as a caller counts. `lines` are the lines of its file.
-  const counted = (lines, position) => `${position.line + 1}:${columnAt(lines[position.line] ?? "", position.character)}`;
+  // A line that cannot be read is taken to hold no character wider than one unit.
+  const counted = (lines, position) => {
+    const line = lines[position.line];
+    return `${position.line + 1}:${line === undefined ? position.character + 1 : columnAt(line, position.character)}`;
+  };
   const linesAt = (document, file) => {
     if (file === document.file) return document.lines;
     try {
@@ -220,7 +242,7 @@ function serve({ executable, link, version }) {
 
   const tools = {
     async diagnostics(args) {
-      const document = await opened(args);
+      const document = await documentOf(args);
       const { server, file, lines } = document;
       // The server answers in turn, so when this answer is here, so is what the file's change published.
       await server.request("antt-mcp/sync", {}).catch((error) => {
@@ -236,7 +258,7 @@ function serve({ executable, link, version }) {
     },
 
     async hover(args) {
-      const document = await opened(args);
+      const document = await documentOf(args);
       const { server, uri, file, lines } = document;
       const answers = [];
       for (const position of places(document, args)) {
@@ -253,7 +275,7 @@ function serve({ executable, link, version }) {
     },
 
     async definition(args) {
-      const document = await opened(args);
+      const document = await documentOf(args);
       const { server, uri, file, lines } = document;
       const answers = [];
       for (const position of places(document, args)) {
@@ -297,7 +319,8 @@ function serve({ executable, link, version }) {
     }
     if (message === null || typeof message !== "object" || Array.isArray(message)) return refuse(null, -32600, "not a request");
     const { id, method, params } = message;
-    if (typeof method !== "string" || id === undefined || id === null) return; // a notification, or an answer
+    if (id === undefined || id === null || "result" in message || "error" in message) return; // a notification, or an answer
+    if (typeof method !== "string") return refuse(id, -32600, "not a request: `method` has to be a text");
     if (method === "initialize") {
       const asked = params?.protocolVersion;
       return write({
@@ -322,9 +345,9 @@ function serve({ executable, link, version }) {
     stopping = true;
     const child = lsp?.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return after();
-    const sure = setTimeout(() => child.kill("SIGKILL"), 2000);
+    const lastResort = setTimeout(() => child.kill("SIGKILL"), 2000);
     child.once("exit", () => {
-      clearTimeout(sure);
+      clearTimeout(lastResort);
       after();
     });
     child.kill("SIGTERM");
@@ -347,7 +370,10 @@ function serve({ executable, link, version }) {
     rest = lines.pop();
     for (const line of lines) receive(line);
   });
-  process.stdin.on("end", () => stop(() => process.exit(0)));
+  process.stdin.on("end", () => {
+    receive(rest); // a last line that no line feed ended
+    stop(() => process.exit(0));
+  });
 }
 
 module.exports = { serve };
