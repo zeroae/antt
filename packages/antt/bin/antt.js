@@ -45,6 +45,7 @@ function home(args) {
 const PROJECT_FILE = "antt-project.json";
 const LINK = ".antt/lib";
 const PKG_LINK = ".antt/pkg";
+const INSTALLED = "node_modules/@zeroae/antt";
 const VALID_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PACKAGE_LIBRARY = /^[A-Za-z_][A-Za-z0-9_-]*$/; // a name in `antt.libraries`, which may have a hyphen
 
@@ -56,8 +57,15 @@ function mountPath(projectDir, target, fallbackLink) {
   return inside ? relative.split(path.sep).join("/") : fallbackLink;
 }
 
+// The path that `init` writes for the bundled library. HOME is a real path, which pnpm and npm's linked
+// layout keep in a store inside node_modules, in a folder named by the version (`.pnpm/@zeroae+antt@1.2.3`).
+// An upgrade takes that folder away, so the path never goes through one.
 function libraryPath(projectDir) {
-  return mountPath(projectDir, path.join(HOME, "lib"), LINK);
+  const direct = mountPath(projectDir, path.join(HOME, "lib"), LINK);
+  if (direct === LINK) return LINK;
+  if (realPath(path.join(projectDir, INSTALLED)) === HOME) return `${INSTALLED}/lib`;
+  const inStore = /(^|\/)node_modules\/\./.test(direct); // no package has a name that starts with a dot
+  return inStore ? LINK : direct;
 }
 
 // Discovers npm packages declaring AnTT libraries under `package.json#antt.libraries`,
@@ -358,9 +366,11 @@ function initMounts(dir, name, current) {
   // The project's own mounts have the first say, by the link if they need another copy than the one
   // that runs from inside the project. Then comes that copy, or one kept at .antt/lib, then the packages.
   const home = path.join(HOME, "lib");
-  const library = customStd && customStd !== home ? LINK : libraryPath(dir);
+  const needsOther = customStd !== undefined && customStd !== home;
+  const library = needsOther ? LINK : libraryPath(dir);
   const mounts = { ...current, std: library, native: `${library}/native` };
-  let std = library === LINK ? customStd : home;
+  const runsInside = mountPath(dir, home, undefined) !== undefined;
+  let std = !needsOther && runsInside ? home : customStd;
   if (library === LINK && isKept(dir, LINK)) std = realPath(path.join(dir, LINK));
   for (const [libName, target] of discoverPackages(dir)) {
     if (libName === name || realPath(target) === dir || !mayMountPackage(dir, current, libName)) continue;

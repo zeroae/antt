@@ -616,4 +616,79 @@ describe("@zeroae/antt", { skip }, () => {
     passes(globalHome, ["check", "src"], app);
     assert.equal(fs.readlinkSync(linkOf(vendored)), path.join(app, "std"));
   });
+
+  const PINNED = { std: "node_modules/@zeroae/antt/lib", native: "node_modules/@zeroae/antt/lib/native" };
+  const linkPackage = (prefix, name, target) => {
+    const link = path.join(prefix, "node_modules", "@zeroae", name);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.rmSync(link, { force: true });
+    fs.symlinkSync(path.relative(path.dirname(link), target), link);
+    return link;
+  };
+  // Installs the package in a store under `prefix`, as the package managers do that keep one.
+  function installInStore(prefix, folder) {
+    const store = path.join(prefix, "node_modules", folder);
+    install(tmp, store, `antt-${PLATFORM}`);
+    return install(tmp, store, "antt");
+  }
+
+  for (const [manager, folder] of [
+    ["pnpm", (version) => `.pnpm/@zeroae+antt@${version}`],
+    ["npm --install-strategy=linked", (version) => `.store/@zeroae/antt@${version}-Xk3v`],
+  ]) {
+    test(`init writes a path that outlives an upgrade by ${manager}`, () => {
+      const dir = project("store");
+      const home = linkPackage(dir, "antt", installInStore(dir, folder("0.0.1")));
+      const versioned = `node_modules/${folder("0.0.1")}/node_modules/@zeroae/antt/lib`;
+      passes(home, ["init", "app"], dir);
+      assert.deepEqual(mountsOf(dir), PINNED);
+      write(dir, "app", { std: versioned, native: `${versioned}/native` }); // as an old version wrote it
+      passes(home, ["init"], dir);
+      assert.deepEqual(mountsOf(dir), PINNED);
+
+      const [old, upgraded] = ["0.0.1", "0.0.2"].map((version) => path.join(dir, "node_modules", folder(version)));
+      fs.renameSync(old, upgraded);
+      linkPackage(dir, "antt", path.join(upgraded, "node_modules", "@zeroae", "antt"));
+      passes(home, ["check", "src"], dir);
+      assert.ok(!fs.existsSync(path.join(dir, ".antt")), "a local install needs no link");
+
+      // The store of a workspace is outside its packages, so those have the link.
+      const member = path.join(dir, "packages", "member");
+      fs.mkdirSync(member, { recursive: true });
+      linkPackage(member, "antt", fs.realpathSync(home));
+      passes(home, ["init"], member);
+      assert.deepEqual(mountsOf(member), LINKED);
+    });
+  }
+
+  test("init uses the link when the package that runs is in a store and is not the project's own", () => {
+    const dir = project("transitive");
+    const home = installInStore(dir, ".pnpm/@zeroae+antt@0.0.1");
+    passes(home, ["init", "app"], dir);
+    assert.deepEqual(mountsOf(dir), LINKED);
+    passes(home, ["check", "src"], dir);
+
+    // The copy that runs from inside the project still comes before one that a package brings.
+    install(tmp, dir, "antt");
+    installLibrary(dir, "extra");
+    const again = antt(home, ["init"], { cwd: dir });
+    assert.match(again.stderr, /left out extra .*needs the library at/);
+    assert.deepEqual(mountsOf(dir), LINKED);
+    assert.equal(fs.readlinkSync(linkOf(dir)), path.join(home, "lib"));
+    passes(home, ["check", "src"], dir);
+  });
+
+  test("init mounts a library that pnpm gives the same copy of std", (t) => {
+    const dir = project("store-library");
+    const copy = installInStore(dir, ".pnpm/@zeroae+antt@0.0.1");
+    const home = linkPackage(dir, "antt", copy);
+    const store = path.join(dir, "node_modules", ".pnpm", "@zeroae+antt-extra@0.1.0_@zeroae+antt@0.0.1");
+    linkPackage(store, "antt", copy);
+    linkPackage(dir, "antt-extra", installLibrary(store, "extra", { t }));
+    const made = antt(home, ["init", "app"], { cwd: dir });
+    assert.equal(made.stderr, "");
+    assert.deepEqual(mountsOf(dir), { ...PINNED, extra: "node_modules/@zeroae/antt-extra" });
+    fs.writeFileSync(path.join(dir, "src", "Lib.antt"), USES_EXTRA);
+    passes(home, ["check", "src"], dir);
+  });
 });
