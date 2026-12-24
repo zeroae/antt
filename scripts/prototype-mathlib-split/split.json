@@ -1,0 +1,26 @@
+{
+  "comment": "PROTOTYPE. How plan.mjs cuts upstream's Mathlib port into npm packages. An area is a top-level folder of mathlib/src; `merge` puts several folders in one area; a `floating` folder is no area, and its modules go where they are needed. `sets` are the instance sets of upstream's GUIDE.md, each a package of its own. `shared` is how many shared packages to make.",
+  "scope": "@zeroae",
+  "prefix": "antt-mathlib",
+  "shared": 24,
+  "merge": {
+    "core": ["Base", "Core", "Batteries", "Aesop", "Lean"]
+  },
+  "floating": [
+    "Basic", "Instances", "Link", "LinkLaws", "Names", "Prelude", "Rules", "Solve", "SolverAdapter", "Tactic", "Underlying"
+  ],
+  "sets": {
+    "all-base": ["Instances.Base"],
+    "all-order": ["Instances.Order"],
+    "all-algebra": ["Instances.Algebra"],
+    "all-data": ["Instances.Data"],
+    "all-rings": ["Instances.Ring"],
+    "all-topology": ["Instances.Topology"],
+    "all-analysis": ["Instances.Analysis"],
+    "all-measure": ["Instances.Measure"],
+    "real-analysis": ["Instances.RealAnalysis"],
+    "all-categories": ["Instances.Category"],
+    "all-limits": ["Instances.Limits"],
+    "all-commutative": ["Instances.Commutative"]
+  }
+}
