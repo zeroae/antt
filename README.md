@@ -29,9 +29,9 @@ The package adds three commands:
 
 A project names its libraries by path. `antt init` writes the path `.antt/lib`, a link to the bundled library, so the project file is the same on every machine. Git ignores the link: each `antt` command, the language server included, makes it where it is missing and points it at the package that runs. Commit `antt-project.json`, and a fresh clone checks with no setup.
 
-The link follows whichever version of the package runs. To hold a project to one version, install the package in it (`npm install --save-dev @zeroae/antt`) before `npx antt init`: the path is then `node_modules/@zeroae/antt/lib`, and there is no link. With pnpm, and npm's `--install-strategy=linked`, the path is the same, and an upgrade needs no new `antt init`. A package of a pnpm workspace has the link `.antt/lib`, since the workspace's root holds the library.
+The link follows whichever version of the package runs. To hold a project to one version, install the package in it (`npm install --save-dev @zeroae/antt`) before `npx antt init`: the path is then `node_modules/@zeroae/antt/lib`, and there is no link. With pnpm, and npm's `--install-strategy=linked`, the path is the same, and an upgrade needs no new `antt init`. Where they keep the library outside the project, as for a package of a pnpm workspace, the path is the link `.antt/lib`.
 
-A project made by version 0.0.261219 or older has an absolute path, and one made with pnpm by version 0.0.261222 or older has a path with the installed version in it; `antt init` in its folder replaces either.
+A project made by version 0.0.261219 or older has an absolute path, and one made with pnpm or npm's linked layout by version 0.0.261222 or older has a path with the installed version in it; `antt init` in its folder replaces either.
 
 The bundled library also has `reals`, `reals-classical`, `solver` and `native-text`, each a folder to mount by hand, such as `"reals": ".antt/lib/reals"`. Upstream's port of Mathlib (359 MB) is not included.
 
