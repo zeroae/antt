@@ -132,7 +132,19 @@ function discoverPackages(projectDir) {
   }
   const ownParent = path.dirname(HOME);
   const ownNm = path.basename(ownParent).startsWith("@") ? path.dirname(ownParent) : ownParent;
-  if (path.basename(ownNm) === "node_modules") scanNodeModules(ownNm);
+  if (path.basename(ownNm) === "node_modules") {
+    scanNodeModules(ownNm);
+    // In a linked install, ownNm is inside the store. The prefix that links
+    // this copy of antt also holds the links to the other global packages.
+    const store = path.dirname(ownNm);
+    for (let dir = path.dirname(store); ; dir = path.dirname(dir)) {
+      if (realPath(path.join(dir, INSTALLED)) === HOME) {
+        scanNodeModules(path.join(dir, "node_modules"));
+        break;
+      }
+      if (dir === path.dirname(dir)) break;
+    }
+  }
   return found;
 }
 

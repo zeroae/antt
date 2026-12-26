@@ -661,6 +661,42 @@ describe("@zeroae/antt", { skip }, () => {
     });
   }
 
+  for (const [manager, store] of [
+    ["pnpm global", ".pnpm"],
+    ["pnpm", "node_modules/.pnpm"],
+    ["npm linked", "node_modules/.store/@zeroae"],
+  ]) {
+    test(`init finds a library beside a global install by ${manager} across upgrades`, (t) => {
+      const prefix = project("prefix");
+      const app = project("app");
+      const folder = (version) => path.join(prefix, store, `antt@${version}`);
+      const old = folder("0.0.1");
+      const upgraded = folder("0.0.2");
+      install(tmp, old, `antt-${PLATFORM}`);
+      const copy = install(tmp, old, "antt");
+      const peer = path.join(prefix, store, "extra");
+      linkPackage(peer, "antt", copy);
+      linkPackage(prefix, "antt-extra", installLibrary(peer, "extra", { t }));
+      // The prefix belongs to this launcher only when it links this copy.
+      const other = project("other");
+      linkPackage(prefix, "antt", globalHome);
+      passes(copy, ["init", "other"], other);
+      assert.deepEqual(mountsOf(other), LINKED);
+      const home = linkPackage(prefix, "antt", copy);
+      passes(home, ["init", "app"], app);
+      assert.deepEqual(mountsOf(app), { ...LINKED, extra: ".antt/pkg/extra" });
+      fs.writeFileSync(path.join(app, "src", "Lib.antt"), USES_EXTRA);
+      passes(home, ["check", "src", "--no-cache"], app);
+
+      fs.renameSync(old, upgraded);
+      const next = path.join(upgraded, "node_modules", "@zeroae", "antt");
+      linkPackage(prefix, "antt", next);
+      linkPackage(peer, "antt", next);
+      passes(home, ["check", "src", "--no-cache"], app);
+      assert.equal(fs.realpathSync(linkOf(app)), path.join(next, "lib"));
+    });
+  }
+
   test("init uses the link when the package that runs is in a store and is not the project's own", () => {
     const dir = project("transitive");
     const home = installInStore(dir, ".pnpm/@zeroae+antt@0.0.1");
