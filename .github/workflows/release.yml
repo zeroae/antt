@@ -104,5 +104,17 @@ jobs:
             fi
           }
           # Each path starts with ./ since npm reads tarballs/x.tgz as the GitHub repository tarballs/x.tgz.
-          for tarball in ./tarballs/zeroae-antt-*-*.tgz; do publish "$tarball"; done
+          # Skip a platform package that has not yet been seeded on npm (E404) so other platforms still release.
+          for tarball in ./tarballs/zeroae-antt-*-*.tgz; do
+            name=$(tar -xzOf "$tarball" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).name')
+            if ! out=$(npm view "$name" version 2>&1); then
+              if printf '%s\n' "$out" | grep -q 'E404'; then
+                echo "$name is not on npm yet; skipping publish (seed 0.0.0 and configure trusted publishing first)"
+                continue
+              fi
+              printf '%s\n' "$out" >&2
+              exit 1
+            fi
+            publish "$tarball"
+          done
           publish "./tarballs/zeroae-antt-$version.tgz"
